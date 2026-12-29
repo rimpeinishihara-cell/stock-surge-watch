@@ -1,5 +1,5 @@
 """
-「oni-ru」条件に新しく入った銘柄をDiscordに通知する(毎朝1回実行。土日は見きれなかった分の続き)。
+「oni-ru」条件に新しく入った銘柄をDiscordに通知する(毎日夕方に1回実行。土日は見きれなかった分の続き)。
 
 条件(すべて満たす):
   - 四半期(3か月)売上高   前年同期比 +20%以上
@@ -12,6 +12,7 @@
 決算が集中する日は次の順で回数を節約し、有望な会社をその日のうちに確認する。
   1. Yahoo!ファイナンスの決算ページの前年比と、空いている日に取っておいた過去の決算の控えで概算する
   2. 条件を満たしうる会社だけを、有望な順にEDINET DBの数値で確定させる
+当日の数値がEDINET DBにまだ載っていない会社は、1の概算で判定して速報として通知する。
 控えは再配布にならないようリポジトリには入れず、GitHub Actionsのキャッシュに置く。
 計算はマネックス銘柄スカウターに合わせる(2026-12-29に一覧と照合):
   - 比較元が赤字のときは (今回 - 前回) / 前回の絶対値。黒字転換や赤字縮小も増益に数える
@@ -231,8 +232,8 @@ def fetch_company(api, cache, ec, today):
     return rows
 
 
-def estimate(cache, ec, info):
-    """控えとYahoo!の前年比から今回の決算を概算して判定する。True/False/None(概算できない)。"""
+def project(cache, ec, info):
+    """控えとYahoo!の前年比から今回の決算を概算する。戻り値: (idx, key) / None(概算できない)"""
     saved = cache.get("rows", {}).get(ec)
     if not saved or info is None or info[1] is None or info[2] is None:
         return None
@@ -248,12 +249,33 @@ def estimate(cache, ec, info):
     idx[key] = {**before, "revenue": before["revenue"] * (1 + sales / 100),
                 "operating_income": before["operating_income"] * (1 + op / 100),
                 "operating_income_change": op if kind == 4 else None}
-    ok, v = judge(idx, key)
+    return idx, key
+
+
+def estimate(cache, ec, info):
+    """概算で条件を満たしそうか。True/False/None(概算できない)。"""
+    p = project(cache, ec, info)
+    ok, v = judge(*p) if p else (None, {})
     if ok is None:
         return None
     # 概算なので基準は緩め。ここを通った会社だけEDINET DBの数値で確定させる
     return all(v[k] is not None and v[k] >= limit for k, limit in
                (("q_sales", MIN_Q_SALES - 8), ("q_op", MIN_Q_OP - 30), ("fy_op", MIN_FY_OP - 5)))
+
+
+def flash(cache, ec, item, get_page):
+    """数値がまだ載っていない決算を概算で判定する。戻り値はcheck_companyと同じ。際どい会社はwaitのまま。"""
+    page = get_page(f"https://finance.yahoo.co.jp/quote/{item['code']}/financials", "決算")
+    info = earnings_triage.parse(page, item["date"]) if page else None
+    guess = estimate(cache, ec, info)
+    if guess is None:
+        return "wait", {}, None
+    idx, key = project(cache, ec, info)
+    ok, values = judge(idx, key)
+    if not ok:
+        return ("wait" if guess else "no"), values, key
+    before, _ = judge(idx, previous_key(key))
+    return ("stay" if before else "new"), {**values, "flash": True}, key
 
 
 def triage(queue, cache, done, today, get_page):
@@ -325,6 +347,8 @@ def run(api, state, today, skip=(), cache=None, get_page=None):
             rows = fetch_company(api, cache, ec, today)
             status, values, key = check_company(rows, item["date"])
             stats["checked"] += 1
+            if status == "wait" and get_page:
+                status, values, key = flash(cache, ec, item, get_page)
             if status == "wait":
                 if (today - datetime.fromisoformat(item["date"]).date()).days < MAX_WAIT_DAYS:
                     continue
@@ -356,7 +380,7 @@ def build_report(found, muted, stats):
     for f in found:
         y, m, q = f["key"]
         blocks.append(
-            f"**{f['code']} {f['name']}**（{y}年{m}月期 {'通期' if q == 4 else f'{q}Q'}・{f['date']}発表）\n"
+            f"**{f['code']} {f['name']}**（{y}年{m}月期 {'通期' if q == 4 else f'{q}Q'}・{f['date']}発表{'・速報値' if f.get('flash') else ''}）\n"
             f"四半期売上 +{f['q_sales']:.0f}% / 四半期営利 +{f['q_op']:.0f}% / 通期営利 +{f['fy_op']:.0f}%"
             + (f" / 時価総額 {f['cap']:,.0f}億円" if f.get("cap") else "") + "\n"
             f"https://finance.yahoo.co.jp/quote/{f['code']}"
