@@ -32,11 +32,7 @@ from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 
-USER_AGENT = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
-)
-HEADERS = {"User-Agent": USER_AGENT, "Accept-Language": "ja,en;q=0.9"}
+import yahoo_stocks
 
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
 DEFAULT_GEMINI_MODEL = "gemini-3.6-flash"
@@ -59,18 +55,13 @@ def get_yahoo_bbs(code: str, cutoff: datetime, max_posts: int = 200):
     """
     Yahoo!ファイナンス掲示板を取得し、cutoff以降の投稿本文を新しい順→古い順に
     並べ替えて返す(最大max_posts件)。投稿は新しい順にレンダリングされているため、
-    cutoffより古い投稿に達した時点で打ち切る。
+    cutoffより古い投稿に達した時点で打ち切る。ページを取得できなければNone(投稿ゼロの[]と区別する)。
     """
     url = f"https://finance.yahoo.co.jp/quote/{code}.T/forum"
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-    except requests.RequestException as e:
-        print(f"[research] ERROR yahoo bbs code={code}: {e}")
-        return []
-    if resp.status_code != 200:
-        return []
-    resp.encoding = "utf-8"
-    soup = BeautifulSoup(resp.text, "html.parser")
+    html = yahoo_stocks.get_quote_page(url)
+    if html is None:
+        return None
+    soup = BeautifulSoup(html, "html.parser")
 
     posts = []
     for art in soup.select("article"):
@@ -97,6 +88,8 @@ def get_yahoo_bbs(code: str, cutoff: datetime, max_posts: int = 200):
 
 def fallback_bbs_summary(bbs_posts, reason=""):
     """AI要約を使わない(使えなかった)場合の表示。reasonがあれば理由も出す。"""
+    if bbs_posts is None:
+        return "(掲示板ページを取得できず)"
     if not bbs_posts:
         return "該当期間の投稿なし"
     label = f"要約できず: {reason}" if reason else "要約できず"

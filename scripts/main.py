@@ -239,6 +239,9 @@ def main():
     warnings = []
     if surges and not kabutan_comments:
         warnings.append("株探のランキング記事を読み取れませんでした（記事未配信か、ページの形式変更）")
+    unfetched = sum(1 for s in surges if s["bbs_posts"] is None)
+    if unfetched:
+        warnings.append(f"掲示板 {unfetched}件のページを取得できませんでした（Yahoo!側の応答エラー）")
     failed = sum(1 for s in targets if s["bbs_summary"].startswith("(要約できず"))
     if failed:
         warnings.append(f"掲示板まとめ {failed}件を要約できませんでした（{reason or '原因不明'}）")

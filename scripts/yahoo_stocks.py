@@ -34,6 +34,49 @@ BASE_URL = "https://finance.yahoo.co.jp"
 KABUTAN_RANKING_TITLE_PREFIX = "本日のランキング【値上がり率】"
 
 
+PAGE_INTERVAL_SEC = 1.0
+_last_page_at = 0.0
+_page_failures = 0  # 連続失敗数。続くときは再試行をやめてアクセスを増やさない
+
+
+def get_quote_page(url: str):
+    """
+    個別銘柄ページ(ニュース・掲示板・記事)のHTMLを返す。取得できなければログを残してNone。
+    1秒以上の間隔を空け、一時的な失敗は少し待って再試行する。
+    """
+    global _last_page_at, _page_failures
+    attempts = 1 if _page_failures >= 3 else 3
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(5 * attempt)
+        wait = PAGE_INTERVAL_SEC - (time.time() - _last_page_at)
+        if wait > 0:
+            time.sleep(wait)
+        _last_page_at = time.time()
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=20)
+        except requests.RequestException as e:
+            print(f"[yahoo_stocks] ERROR {url}: {type(e).__name__}")
+            continue
+        if resp.status_code == 200:
+            resp.encoding = "utf-8"
+            if "<article" in resp.text:
+                _page_failures = 0
+                return resp.text
+            title = re.search(r"<title[^>]*>([^<]*)", resp.text)
+            print(f"[yahoo_stocks] WARN {url}: 200 but no article "
+                  f"(len={len(resp.text)}, title={title.group(1)[:60] if title else None})")
+            if "/forum" in url and "掲示板" in resp.text:
+                _page_failures = 0
+                return resp.text  # 本当に投稿が無い掲示板
+        else:
+            print(f"[yahoo_stocks] ERROR {url}: HTTP {resp.status_code}")
+            if resp.status_code in (401, 403, 404):
+                break  # 待っても変わらない
+    _page_failures += 1
+    return None
+
+
 def _class_prefix(tag, prefix):
     classes = tag.get("class") or []
     return [c for c in classes if c.startswith(prefix)]
@@ -115,15 +158,10 @@ def get_surge_list(threshold_pct: float = 10.0, max_pages: int = 25):
 def get_stock_news(code: str, max_items: int = 10):
     """個別銘柄のニュース見出し(日時・タイトル・出典・詳細URL)を新しい順に取得する。"""
     url = f"{BASE_URL}/quote/{code}.T/news"
-    try:
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-    except requests.RequestException as e:
-        print(f"[yahoo_stocks] ERROR news code={code}: {e}")
+    html = get_quote_page(url)
+    if html is None:
         return []
-    if resp.status_code != 200:
-        return []
-    resp.encoding = "utf-8"
-    soup = BeautifulSoup(resp.text, "html.parser")
+    soup = BeautifulSoup(html, "html.parser")
     items = []
     for art in soup.select("article"):
         link = art.find("a")
@@ -187,15 +225,10 @@ def fetch_kabutan_ranking_comments(sample_codes) -> dict:
         )
         if not article:
             continue
-        try:
-            resp = requests.get(article["url"], headers=HEADERS, timeout=20)
-        except requests.RequestException as e:
-            print(f"[yahoo_stocks] ERROR kabutan ranking article: {e}")
+        html = get_quote_page(article["url"])
+        if html is None:
             continue
-        if resp.status_code != 200:
-            continue
-        resp.encoding = "utf-8"
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(html, "html.parser")
         art = soup.find("article")
         if not art:
             continue
