@@ -9,7 +9,7 @@ GitHub Actions から毎日実行されるメイン処理。
   4. 株探(kabutan)発の「本日のランキング【値上がり率】」記事(Yahoo!ファイナンス
      ニュース経由)から、銘柄ごとの短評をそのまま抜粋する(AIには推測させない)
   5. 各銘柄について、前営業日15:30以降のYahoo!ファイナンス掲示板の投稿を集め、
-     Claude APIで「掲示板の声まとめ」を作る
+     「掲示板の声まとめ」を作る(無料のGemini優先。残った分だけ上限額つきでClaude)
   6. Discordに投稿する
 """
 import os
@@ -31,7 +31,14 @@ CLAUDE_MODEL = os.environ.get("ANTHROPIC_MODEL") or research.DEFAULT_MODEL
 
 # Gemini無料枠のレート制限(毎分10回程度を想定)に引っかからないよう間隔を空ける
 GEMINI_INTERVAL_SEC = 7.0
-GEMINI_MAX_CONSECUTIVE_FAILURES = 2
+# 混雑で失敗した銘柄は、間を空けて全体を何巡かやり直す(有料のClaudeに回す分を減らすため)
+GEMINI_ROUNDS = 5
+GEMINI_ROUND_WAIT_SEC = 60
+GEMINI_BUSY_STREAK = 3  # 連続でこの回数混雑したら、その巡は切り上げて待つ
+GEMINI_TIME_BUDGET_SEC = 12 * 60
+
+# Claude(有料)に使う1回の実行あたりの上限額(円・概算)
+MAX_CLAUDE_COST_JPY = float(os.environ.get("MAX_CLAUDE_COST_JPY") or "20")
 
 # $ / 1M tokens (input, output) — https://docs.claude.com/ の価格表を参照
 PRICE_TABLE_USD = {
@@ -70,7 +77,92 @@ def mute_buttons(code: str) -> list:
     }]
 
 
-def build_messages(shown, muted_count, total_found, cost_line=None):
+def claude_cost_jpy(usage) -> float:
+    # 価格表にないモデルは高めに見積もり、上限が効かなくなるのを防ぐ
+    price_in, price_out = PRICE_TABLE_USD.get(CLAUDE_MODEL, (5.0, 25.0))
+    cost_usd = (
+        usage["input_tokens"] / 1_000_000 * price_in
+        + usage["output_tokens"] / 1_000_000 * price_out
+    )
+    return cost_usd * USD_JPY_RATE
+
+
+def summarize_with_gemini(targets, cutoff):
+    """無料のGeminiで要約する。戻り値: (要約できた件数, 使えなかった理由)"""
+    if not os.environ.get("GEMINI_API_KEY"):
+        return 0, "Geminiキー未設定"
+    started = time.time()
+    last_call = 0.0
+    done = 0
+    reason = ""
+    pending = list(targets)
+    for round_no in range(GEMINI_ROUNDS):
+        if round_no:
+            if time.time() - started + GEMINI_ROUND_WAIT_SEC > GEMINI_TIME_BUDGET_SEC:
+                break
+            time.sleep(GEMINI_ROUND_WAIT_SEC)
+        retry = []
+        streak = 0
+        for i, s in enumerate(pending):
+            if streak >= GEMINI_BUSY_STREAK or time.time() - started > GEMINI_TIME_BUDGET_SEC:
+                retry += pending[i:]
+                break
+            wait = GEMINI_INTERVAL_SEC - (time.time() - last_call)
+            if wait > 0:
+                time.sleep(wait)
+            last_call = time.time()
+            try:
+                s["bbs_summary"] = research.summarize_bbs_gemini(
+                    s["code"], s["name"], s["change_pct"], s["bbs_posts"], cutoff
+                )
+                done += 1
+                streak = 0
+            except research.GeminiUnavailable as e:
+                print(f"[main] Gemini unavailable for {s['code']} ({e.kind}): {e}")
+                if e.kind == "quota":
+                    return done, "Gemini無料枠切れ"
+                if e.kind == "busy":
+                    reason = "Gemini混雑"
+                    streak += 1
+                    retry.append(s)
+                else:
+                    reason = reason or "Geminiエラー"
+        pending = retry
+        if not pending:
+            break
+    return done, reason
+
+
+def summarize_with_claude(targets, cutoff):
+    """Geminiで要約できなかった分だけClaudeで要約する。戻り値: (件数, usage, 使えなかった理由)"""
+    usage_total = {"input_tokens": 0, "output_tokens": 0}
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        return 0, usage_total, "Claudeキー未設定"
+    calls = 0
+    reason = ""
+    for s in targets:
+        if calls >= MAX_CLAUDE_CALLS or claude_cost_jpy(usage_total) >= MAX_CLAUDE_COST_JPY:
+            return calls, usage_total, "Claude上限額に到達"
+        try:
+            summary, usage = research.summarize_bbs(
+                s["code"], s["name"], s["change_pct"],
+                research.trim_posts_for_claude(s["bbs_posts"]), cutoff, model=CLAUDE_MODEL,
+            )
+        except Exception as e:
+            print(f"[main] Claude summarize failed for {s['code']}: {e}")
+            if "credit balance" in str(e):
+                return calls, usage_total, "Claude残高不足"  # 残りも必ず失敗するので打ち切る
+            reason = "Claudeエラー"
+            continue
+        calls += 1
+        for k in usage_total:
+            usage_total[k] += usage[k]
+        if summary:
+            s["bbs_summary"] = summary
+    return calls, usage_total, reason
+
+
+def build_messages(shown, muted_count, total_found, cost_line=None, warnings=()):
     """投稿するメッセージを [(本文, ボタン or None), ...] の順で返す(銘柄ごとに1メッセージ)。"""
     now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M")
     header = [
@@ -93,6 +185,7 @@ def build_messages(shown, muted_count, total_found, cost_line=None):
     footer = []
     if cost_line:
         footer.append(cost_line)
+    footer += [f"⚠️ {w}" for w in warnings]
     if footer:
         messages.append(("\n".join(footer), None))
 
@@ -126,77 +219,40 @@ def main():
 
     bbs_cutoff = research.previous_business_day_1530()
 
-    have_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
-    claude_calls = 0
-    gemini_calls = 0
-    gemini_failures = 0  # 連続失敗回数。上限に達したらその回はGeminiを諦めてClaudeに任せる
-    last_gemini_at = 0.0
-    total_usage = {"input_tokens": 0, "output_tokens": 0}
-
-    shown = []
-
-    # 5. 各銘柄について前営業日15:30以降の掲示板投稿を集め、声をまとめる
+    # 5. 各銘柄の前営業日15:30以降の掲示板投稿を集め、声をまとめる
     for s in surges:
-        code, name, pct = s["code"], s["name"], s["change_pct"]
-        s["kabutan_comment"] = kabutan_comments.get(code) or "記載なし"
+        s["kabutan_comment"] = kabutan_comments.get(s["code"]) or "記載なし"
+        s["bbs_posts"] = research.get_yahoo_bbs(s["code"], bbs_cutoff)
+        s["bbs_summary"] = None
 
-        bbs_posts = research.get_yahoo_bbs(code, bbs_cutoff)
+    targets = [s for s in surges if s["bbs_posts"]]  # 投稿ゼロの銘柄にはAIを使わない
+    gemini_calls, gemini_reason = summarize_with_gemini(targets, bbs_cutoff)
+    rest = [s for s in targets if not s["bbs_summary"]]
+    claude_calls, usage, claude_reason = summarize_with_claude(rest, bbs_cutoff) if rest else (0, None, "")
 
-        bbs_summary = None
+    reason = "・".join(r for r in (gemini_reason, claude_reason) if r)
+    for s in surges:
+        if not s["bbs_summary"]:
+            s["bbs_summary"] = research.fallback_bbs_summary(s["bbs_posts"], reason)
+    shown = surges
 
-        # まず無料のGeminiを試し、使えなければ(無料枠切れ等)Claudeに切り替える
-        if (
-            os.environ.get("GEMINI_API_KEY")
-            and gemini_failures < GEMINI_MAX_CONSECUTIVE_FAILURES
-        ):
-            wait = GEMINI_INTERVAL_SEC - (time.time() - last_gemini_at)
-            if wait > 0:
-                time.sleep(wait)
-            try:
-                last_gemini_at = time.time()
-                bbs_summary = research.summarize_bbs_gemini(
-                    code, name, pct, bbs_posts, bbs_cutoff
-                )
-                gemini_calls += 1
-                gemini_failures = 0
-            except research.GeminiUnavailable as e:
-                gemini_failures += 1
-                print(f"[main] Gemini unavailable for {code}: {e}")
-
-        if not bbs_summary and have_key and claude_calls < MAX_CLAUDE_CALLS:
-            try:
-                bbs_summary, usage = research.summarize_bbs(
-                    code, name, pct, bbs_posts, bbs_cutoff, model=CLAUDE_MODEL
-                )
-                claude_calls += 1
-                total_usage["input_tokens"] += usage["input_tokens"]
-                total_usage["output_tokens"] += usage["output_tokens"]
-            except Exception as e:
-                print(f"[main] Claude summarize failed for {code}: {e}")
-
-        if not bbs_summary:
-            bbs_summary = research.fallback_bbs_summary(bbs_posts)
-
-        s["bbs_summary"] = bbs_summary
-        shown.append(s)
+    warnings = []
+    if surges and not kabutan_comments:
+        warnings.append("株探のランキング記事を読み取れませんでした（記事未配信か、ページの形式変更）")
+    failed = sum(1 for s in targets if s["bbs_summary"].startswith("(要約できず"))
+    if failed:
+        warnings.append(f"掲示板まとめ {failed}件を要約できませんでした（{reason or '原因不明'}）")
 
     cost_line = None
     if claude_calls or gemini_calls:
-        cost_jpy = 0.0
-        if claude_calls:
-            price_in, price_out = PRICE_TABLE_USD.get(CLAUDE_MODEL, (0.0, 0.0))
-            cost_usd = (
-                total_usage["input_tokens"] / 1_000_000 * price_in
-                + total_usage["output_tokens"] / 1_000_000 * price_out
-            )
-            cost_jpy = cost_usd * USD_JPY_RATE
+        cost_jpy = claude_cost_jpy(usage) if usage else 0.0
         cost_line = (
             f"💰 本日のAI判定コスト: 約{cost_jpy:.1f}円 "
             f"(Gemini無料枠 {gemini_calls}件 / Claude {claude_calls}件)"
         )
 
     for content, components in build_messages(
-        shown, muted_count, total_found, cost_line
+        shown, muted_count, total_found, cost_line, warnings
     ):
         print(content)
         print("---")

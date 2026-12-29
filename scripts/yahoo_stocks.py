@@ -147,6 +147,14 @@ def get_stock_news(code: str, max_items: int = 10):
     return items
 
 
+# "<" と ">" の前後の改行の入り方はYahoo!側のHTML変更で変わるため、空白・改行を問わず拾う
+_KABUTAN_ROW_RE = re.compile(r"<\s*([0-9A-Z]{4})\s*>\s*([^\n]*)")
+# 銘柄名 市場 上昇率 株価 [S] コメント
+_KABUTAN_INFO_RE = re.compile(
+    r"^\S+[\s　]+\S+[\s　]+[\d.]+[\s　]+[\d,.]+[\s　]*(?:S(?:[\s　]+|$))?(.*)$"
+)
+
+
 def _parse_kabutan_ranking_article(text: str) -> dict:
     """
     株探の「本日のランキング【値上がり率】」記事本文(get_textしたテキスト)から、
@@ -157,21 +165,10 @@ def _parse_kabutan_ranking_article(text: str) -> dict:
     if cutoff != -1:
         text = text[:cutoff]
 
-    lines = text.split("\n")
     comments = {}
-    i = 0
-    while i < len(lines):
-        if lines[i].strip() == "<" and i + 2 < len(lines) and lines[i + 2].strip() == ">":
-            code = lines[i + 1].strip()
-            info_line = lines[i + 3] if i + 3 < len(lines) else ""
-            m = re.match(
-                r"^\S+[\s　]+\S+[\s　]+[\d.]+[\s　]+\d+[\s　]*(?:S[\s　]*)?(.*)$",
-                info_line.strip(),
-            )
-            comments[code] = m.group(1).strip() if m else ""
-            i += 4
-        else:
-            i += 1
+    for code, info in _KABUTAN_ROW_RE.findall(text):
+        m = _KABUTAN_INFO_RE.match(info.strip())
+        comments[code] = m.group(1).strip() if m else ""
     return comments
 
 
@@ -202,5 +199,8 @@ def fetch_kabutan_ranking_comments(sample_codes) -> dict:
         art = soup.find("article")
         if not art:
             continue
-        return _parse_kabutan_ranking_article(art.get_text("\n", strip=True))
+        comments = _parse_kabutan_ranking_article(art.get_text("\n", strip=True))
+        if comments:
+            return comments
+        print("[yahoo_stocks] ERROR kabutan ranking article: 0 rows parsed (layout changed?)")
     return {}

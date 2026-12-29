@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import os
 import re
-import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -96,11 +95,17 @@ def get_yahoo_bbs(code: str, cutoff: datetime, max_posts: int = 200):
     return [p[1] for p in posts]
 
 
-def fallback_bbs_summary(bbs_posts):
-    """Claude判定を使わない場合の簡易フォールバック。"""
-    if bbs_posts:
-        return f"(要約未判定) 該当期間の投稿 {len(bbs_posts)}件あり"
-    return "(要約未判定) 該当期間の投稿なし"
+def fallback_bbs_summary(bbs_posts, reason=""):
+    """AI要約を使わない(使えなかった)場合の表示。reasonがあれば理由も出す。"""
+    if not bbs_posts:
+        return "該当期間の投稿なし"
+    label = f"要約できず: {reason}" if reason else "要約できず"
+    return f"({label}) 該当期間の投稿 {len(bbs_posts)}件あり"
+
+
+def trim_posts_for_claude(bbs_posts, max_posts=40, max_chars=120):
+    """有料のClaudeに渡す量を減らす(新しい投稿を優先し、1投稿の長さも詰める)。"""
+    return [p[:max_chars] for p in bbs_posts[-max_posts:]]
 
 
 def _build_bbs_prompt(code, name, pct, bbs_posts, cutoff):
@@ -136,7 +141,7 @@ def summarize_bbs(code, name, pct, bbs_posts, cutoff, model=None):
     prompt = _build_bbs_prompt(code, name, pct, bbs_posts, cutoff)
     resp = client.messages.create(
         model=model,
-        max_tokens=400,
+        max_tokens=300,
         messages=[{"role": "user", "content": prompt}],
     )
     usage = {
@@ -151,13 +156,22 @@ def summarize_bbs(code, name, pct, bbs_posts, cutoff, model=None):
 
 
 class GeminiUnavailable(Exception):
-    """Geminiが使えない(無料枠の上限・キー無効・障害など)。呼び出し側でClaudeに切り替える。"""
+    """
+    Geminiが使えない。kind:
+      "busy"  … 混雑・一時的な上限・通信エラー(時間を空ければ直る見込みがある)
+      "quota" … 1日の無料枠切れ(その日はもう使えない)
+      "other" … キーやモデル名の誤り、空の応答など
+    """
+
+    def __init__(self, message, kind="other"):
+        super().__init__(message)
+        self.kind = kind
 
 
 def summarize_bbs_gemini(code, name, pct, bbs_posts, cutoff, model=None):
     """
     Gemini API(無料枠)で「掲示板の声まとめ」を作る。プロンプトはClaude版と共通。
-    使えないとき(429/5xx/キー未設定など)は GeminiUnavailable を投げる。
+    使えないとき(429/5xx/キー未設定など)は GeminiUnavailable を投げる(ここでは再試行しない)。
     """
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
@@ -172,19 +186,19 @@ def summarize_bbs_gemini(code, name, pct, bbs_posts, cutoff, model=None):
         },
     }
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    resp = None
-    for attempt in range(3):
-        try:
-            resp = requests.post(url, json=body, headers={"x-goog-api-key": key}, timeout=60)
-        except requests.RequestException as e:
-            raise GeminiUnavailable(f"request failed: {e}") from e
-        # 503(混雑)は一時的なことが多いので間を空けて再試行する。429(無料枠切れ)は即諦める
-        if resp.status_code == 503 and attempt < 2:
-            time.sleep(8 * (attempt + 1))
-            continue
-        break
+    # 再試行は呼び出し側(main.py)が全銘柄を一巡した後にまとめて行う
+    try:
+        resp = requests.post(url, json=body, headers={"x-goog-api-key": key}, timeout=60)
+    except requests.RequestException as e:
+        raise GeminiUnavailable(f"request failed: {type(e).__name__}", "busy") from e
     if resp.status_code != 200:
-        raise GeminiUnavailable(f"HTTP {resp.status_code}: {resp.text[:200]}")
+        if resp.status_code == 429 and "PerDay" in resp.text:
+            kind = "quota"
+        elif resp.status_code == 429 or resp.status_code >= 500:
+            kind = "busy"
+        else:
+            kind = "other"
+        raise GeminiUnavailable(f"HTTP {resp.status_code}: {resp.text[:200]}", kind)
 
     data = resp.json()
     try:
