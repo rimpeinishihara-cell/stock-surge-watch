@@ -35,46 +35,53 @@ KABUTAN_RANKING_TITLE_PREFIX = "本日のランキング【値上がり率】"
 
 
 PAGE_INTERVAL_SEC = 1.0
+RECOVERY_WAIT_SEC = 60
+RECOVERY_BUDGET_SEC = 6 * 60  # サーバーエラーの回復を待つ時間の、1回の実行での合計
 _last_page_at = 0.0
-_page_failures = 0  # 連続失敗数。続くときは再試行をやめてアクセスを増やさない
+_recovery_waited = 0
 
 
-def get_quote_page(url: str):
+def _request_page(url: str, marker: str):
+    """1秒以上の間隔を空けて1回取得する。戻り値: (HTML or None, 待てば直る見込みがあるか)"""
+    global _last_page_at
+    wait = PAGE_INTERVAL_SEC - (time.time() - _last_page_at)
+    if wait > 0:
+        time.sleep(wait)
+    _last_page_at = time.time()
+    try:
+        resp = requests.get(url, headers=HEADERS, timeout=20)
+    except requests.RequestException as e:
+        print(f"[yahoo_stocks] ERROR {url}: {type(e).__name__}")
+        return None, True
+    if resp.status_code != 200:
+        print(f"[yahoo_stocks] ERROR {url}: HTTP {resp.status_code}")
+        return None, resp.status_code >= 500
+    resp.encoding = "utf-8"
+    if marker in resp.text:
+        return resp.text, False
+    if "/forum" in url and "掲示板" in resp.text:
+        return resp.text, False  # 本当に投稿が無い掲示板
+    print(f"[yahoo_stocks] WARN {url}: 200 but no {marker} (len={len(resp.text)})")
+    return None, False
+
+
+def get_quote_page(url: str, marker: str = "<article"):
     """
-    個別銘柄ページ(ニュース・掲示板・記事)のHTMLを返す。取得できなければログを残してNone。
-    1秒以上の間隔を空け、一時的な失敗は少し待って再試行する。
+    個別銘柄ページ(株価・ニュース・掲示板・記事)のHTMLを返す。取得できなければNone。
+    Yahoo!側のサーバーエラーは、間を空けて合計RECOVERY_BUDGET_SECまで回復を待つ。
+    待ち時間を使い切った後は、各ページ1回だけ試す。
     """
-    global _last_page_at, _page_failures
-    attempts = 1 if _page_failures >= 3 else 3
-    for attempt in range(attempts):
-        if attempt:
-            time.sleep(5 * attempt)
-        wait = PAGE_INTERVAL_SEC - (time.time() - _last_page_at)
-        if wait > 0:
-            time.sleep(wait)
-        _last_page_at = time.time()
-        try:
-            resp = requests.get(url, headers=HEADERS, timeout=20)
-        except requests.RequestException as e:
-            print(f"[yahoo_stocks] ERROR {url}: {type(e).__name__}")
-            continue
-        if resp.status_code == 200:
-            resp.encoding = "utf-8"
-            if "<article" in resp.text:
-                _page_failures = 0
-                return resp.text
-            title = re.search(r"<title[^>]*>([^<]*)", resp.text)
-            print(f"[yahoo_stocks] WARN {url}: 200 but no article "
-                  f"(len={len(resp.text)}, title={title.group(1)[:60] if title else None})")
-            if "/forum" in url and "掲示板" in resp.text:
-                _page_failures = 0
-                return resp.text  # 本当に投稿が無い掲示板
-        else:
-            print(f"[yahoo_stocks] ERROR {url}: HTTP {resp.status_code}")
-            if resp.status_code in (401, 403, 404):
-                break  # 待っても変わらない
-    _page_failures += 1
-    return None
+    global _recovery_waited
+    html, temporary = _request_page(url, marker)
+    if html is None and temporary and _recovery_waited < RECOVERY_BUDGET_SEC:
+        time.sleep(5)
+        html, temporary = _request_page(url, marker)
+    while html is None and temporary and _recovery_waited < RECOVERY_BUDGET_SEC:
+        _recovery_waited += RECOVERY_WAIT_SEC
+        print(f"[yahoo_stocks] {RECOVERY_WAIT_SEC}秒待って再試行 (累計{_recovery_waited}秒)")
+        time.sleep(RECOVERY_WAIT_SEC)
+        html, temporary = _request_page(url, marker)
+    return html
 
 
 def _class_prefix(tag, prefix):
