@@ -5,7 +5,7 @@
   - 四半期(3か月)売上高   前年同期比 +20%以上
   - 四半期(3か月)営業利益 前年同期比 +100%以上
   - 通期営業利益(直近の実績) 前期比 +30%以上
-  - 時価総額 400億円以下
+  - 時価総額 2000億円以下
 「新しく入った」= 今回の決算で条件を満たし、1つ前の四半期決算の時点では満たしていなかった銘柄。
 
 データ: EDINET DB (https://edinetdb.jp) の公式API。無料枠は1日100回なので、
@@ -36,7 +36,7 @@ CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".ca
 MIN_Q_SALES = 20.0
 MIN_Q_OP = 100.0
 MIN_FY_OP = 30.0
-MAX_CAP = 400  # 億円
+MAX_CAP = 2000  # 億円
 
 MAX_REQUESTS = int(os.environ.get("EDINETDB_MAX_REQUESTS") or "95")
 PREFETCH_UNTIL = 80  # 控えに使うのはここまで(残りは手動の利用や再実行のために空けておく)
