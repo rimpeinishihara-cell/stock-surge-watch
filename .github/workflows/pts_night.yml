@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      test_post:
+        description: "見本を1件投稿して、投稿先と見た目だけ確かめる"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -40,6 +45,7 @@ jobs:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
+          TEST_POST: ${{ github.event.inputs.test_post }}
           PTS_CHANNEL_ID: ${{ vars.PTS_CHANNEL_ID }}
           PTS_THRESHOLD_PCT: ${{ vars.PTS_THRESHOLD_PCT }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
