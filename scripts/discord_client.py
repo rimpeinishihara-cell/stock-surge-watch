@@ -4,6 +4,7 @@ Discordの「Botトークン」を使ってREST APIを直接叩くための薄�
 """
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -61,6 +62,92 @@ class DiscordClient:
             if components and i == len(chunks) - 1:
                 payload["components"] = components
             self._request("POST", f"/channels/{channel_id}/messages", json=payload)
+
+
+    def send_images(self, channel_id: str, content: str, images: list,
+                    components: list | None = None) -> bool:
+        """画像(PNG)を本文つきの1投稿で送る。送れたらTrue。"""
+        payload = {"content": content[:2000]}
+        if components:
+            payload["components"] = components
+        resp = self._request(
+            "POST", f"/channels/{channel_id}/messages", headers={"Content-Type": None},
+            data={"payload_json": json.dumps(payload, ensure_ascii=False)},
+            files={f"files[{i}]": (f"surge_{i + 1}.png", png, "image/png") for i, png in enumerate(images)},
+        )
+        return resp.status_code < 400
+
+    def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
+                    components: list | None = None) -> bool:
+        """
+        見出し+銘柄ごとのブロックを、必ず1投稿で送る。送れたらTrue。
+        長い日は各ブロックの長い行を縮めて収め、全文をテキストファイルで添付する。
+        """
+        shown, shortened = fit_blocks(blocks, EMBED_TOTAL)
+        payload = {"content": "\n".join(x for x in (header, footer) if x)[:2000],
+                   "embeds": [{"description": d} for d in pack(shown)]}
+        if components:
+            payload["components"] = components
+        path = f"/channels/{channel_id}/messages"
+        resp = None
+        if shortened:
+            full = "\n\n".join([header, *blocks, footer]).replace("**", "")
+            resp = self._request(
+                "POST", path, headers={"Content-Type": None},
+                data={"payload_json": json.dumps(payload, ensure_ascii=False)},
+                files={"files[0]": ("zenbun.txt", ("\ufeff" + full).encode("utf-8"), "text/plain")},
+            )
+        if resp is None or resp.status_code == 403:  # 添付の権限が無ければ本文だけ送る
+            resp = self._request("POST", path, json=payload)
+        if resp.status_code >= 400:
+            return False
+        sent = resp.json()
+        if blocks and not sent.get("embeds"):
+            # 埋め込みの権限が無いと中身が消えるので、同じ投稿を通常の文字に書き換える
+            print("[discord] WARN 埋め込みが表示されないため通常の文字に切り替え")
+            text = "\n\n".join([payload["content"], *fit_blocks(blocks, 1950 - len(payload["content"]))[0]])
+            resp = self._request("PATCH", f"{path}/{sent['id']}", json={"content": text[:2000]})
+            return resp.status_code < 400
+        return True
+
+
+EMBED_TOTAL = 5800  # Discordの上限は1投稿の埋め込み合計6000文字
+EMBED_EACH = 4000
+
+
+def fit_blocks(blocks: list, limit: int):
+    """合計がlimitに収まるよう各行を縮める。戻り値: (ブロック, 縮めたか)"""
+    def size(bs):
+        return sum(len(b) + 2 for b in bs)
+
+    def cut(width):
+        return ["\n".join(ln if len(ln) <= width or ln.startswith(("**", "http")) else ln[:width - 1] + "…"
+                          for ln in b.split("\n")) for b in blocks]
+
+    if size(blocks) <= limit and all(len(b) <= EMBED_EACH for b in blocks):
+        return list(blocks), False
+    for width in range(400, 19, -5):
+        out = cut(width)
+        if size(out) <= limit:
+            return out, True
+    out = cut(20)
+    kept = []
+    for b in out:
+        if size(kept) + len(b) + 2 > limit - 30:
+            break
+        kept.append(b)
+    return kept + [f"ほか{len(out) - len(kept)}件"], True
+
+
+def pack(blocks: list) -> list[str]:
+    """ブロックを埋め込みの上限ごとにまとめる。"""
+    out = []
+    for b in blocks:
+        if out and len(out[-1]) + len(b) + 2 <= EMBED_EACH:
+            out[-1] += "\n\n" + b
+        else:
+            out.append(b)
+    return out
 
 
 def _split_message(content: str, limit: int = 1900) -> list[str]:

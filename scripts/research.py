@@ -105,7 +105,7 @@ def _build_bbs_prompt(code, name, pct, bbs_posts, cutoff):
     cutoff_label = cutoff.strftime("%m/%d %H:%M")
     posts_text = "\n".join(f"- {p}" for p in bbs_posts) or "(投稿なし)"
     return f"""以下は、本日 +{pct:.1f}% 上昇した銘柄「{name}({code})」について、
-{cutoff_label}(前営業日15:30)以降にYahoo!ファイナンス掲示板へ投稿された
+{cutoff_label}以降にYahoo!ファイナンス掲示板へ投稿された
 全{len(bbs_posts)}件です(時系列順)。
 
 {posts_text}

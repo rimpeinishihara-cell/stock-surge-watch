@@ -17,6 +17,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import cards
 import commands
 import research
 import storage
@@ -162,34 +163,38 @@ def summarize_with_claude(targets, cutoff):
     return calls, usage_total, reason
 
 
-def build_messages(shown, muted_count, total_found, cost_line=None, warnings=()):
-    """投稿するメッセージを [(本文, ボタン or None), ...] の順で返す(銘柄ごとに1メッセージ)。"""
+def build_report(shown, muted_count, total_found, cost_line=None, warnings=()):
+    """1投稿分の (見出し, 銘柄ごとのブロック, 末尾) を返す。"""
     now_str = datetime.now(JST).strftime("%Y-%m-%d %H:%M")
-    header = [
-        f"**📈 本日の値上がり率+{THRESHOLD_PCT:.0f}%以上 検知**（{now_str} JST時点）",
+    header = (
+        f"**📈 本日の値上がり率+{THRESHOLD_PCT:.0f}%以上 検知**（{now_str} JST時点）\n"
         f"検知: {total_found}件 / 表示: {len(shown)}件"
-        + (f" / ミュート銘柄で非表示: {muted_count}件" if muted_count else ""),
-    ]
+        + (f" / ミュート銘柄で非表示: {muted_count}件" if muted_count else "")
+    )
     if not shown:
-        header += ["", "該当する銘柄はありませんでした。"]
-    messages = [("\n".join(header), None)]
-
-    for s in shown:
-        lines = [
-            f"**{s['code']} {s['name']}**  **+{s['change_pct']:.1f}%**  ({s['price']}円)",
-            f"🗣️ 掲示板まとめ: {s['bbs_summary']}",
-            f"📰 株探コメント: {s['kabutan_comment']}",
-        ]
-        messages.append(("\n".join(lines), mute_buttons(s["code"])))
-
-    footer = []
-    if cost_line:
-        footer.append(cost_line)
+        header += "\n\n該当する銘柄はありませんでした。"
+    blocks = [
+        f"**{s['code']} {s['name']}**  **+{s['change_pct']:.1f}%**  ({s['price']}円)\n"
+        f"🗣️ 掲示板まとめ: {s['bbs_summary']}\n"
+        f"📰 株探コメント: {s['kabutan_comment']}"
+        for s in shown
+    ]
+    footer = [cost_line] if cost_line else []
     footer += [f"⚠️ {w}" for w in warnings]
-    if footer:
-        messages.append(("\n".join(footer), None))
+    return header, blocks, "\n".join(footer)
 
-    return messages
+
+def report_buttons(codes):
+    """1投稿に付けられるボタンは5行までなので、5銘柄以内のときだけ非表示ボタンを付ける。"""
+    if not 0 < len(codes) <= 5:
+        return None
+    rows = []
+    for code in codes:
+        row = mute_buttons(code)[0]
+        for button in row["components"]:
+            button["label"] = f"{code} {button['label']}"
+        rows.append(row)
+    return rows
 
 
 def main():
@@ -254,13 +259,24 @@ def main():
             f"(Gemini無料枠 {gemini_calls}件 / Claude {claude_calls}件)"
         )
 
-    for content, components in build_messages(
-        shown, muted_count, total_found, cost_line, warnings
-    ):
-        print(content)
-        print("---")
-        if not dry_run:
-            client.send_message(channel_id, content, components)
+    header, blocks, footer = build_report(shown, muted_count, total_found, cost_line, warnings)
+    print("\n---\n".join([header, *blocks, footer]))
+    if dry_run:
+        if shown:
+            print(f"[main] 画像 {len(cards.render('試運転', shown))}枚を作成できました(送信はしません)")
+    else:
+        buttons = report_buttons([s["code"] for s in shown])
+        if shown and not buttons:
+            footer += "\n非表示にするには: `!mute 1234 90日`（期間なしで無期限）"
+        sent = False
+        if shown:
+            try:
+                title = f"急騰分析 {datetime.now(JST):%Y/%m/%d}  +{THRESHOLD_PCT:.0f}%以上"
+                sent = client.send_images(channel_id, f"{header}\n{footer}", cards.render(title, shown), buttons)
+            except Exception as e:  # 画像を作れない日も、文字の1投稿で必ず届ける
+                print(f"[main] 画像の作成・送信に失敗: {type(e).__name__}: {e}")
+        if not sent and not client.send_report(channel_id, header, blocks, footer, buttons):
+            raise SystemExit("Discordへの投稿に失敗しました")
 
 
 if __name__ == "__main__":
