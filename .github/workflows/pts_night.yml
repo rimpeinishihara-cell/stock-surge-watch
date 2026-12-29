@@ -1,11 +1,8 @@
 name: PTS Night Watch
 
-# 平日の夜、決算を出した銘柄の夜間PTSを見る。時刻はUTC。同じ銘柄は1晩に1回だけ通知する。
+# 平日の18:37/20:07/22:07、決算を出した銘柄の夜間PTSを見る。同じ銘柄は1晩に1回だけ通知する。
+# GitHubのscheduleは何時間も遅れるため使わず、外部の cron-job.org から起動する。
 on:
-  schedule:
-    - cron: "37 9 * * 1-5"  # 日本時間 18:37
-    - cron: "7 11 * * 1-5"  # 日本時間 20:07
-    - cron: "7 13 * * 1-5"  # 日本時間 22:07
   workflow_dispatch:
     inputs:
       dry_run:
