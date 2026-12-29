@@ -1,9 +1,9 @@
 name: Oni-ru Newcomers
 
-# 平日の朝、oni-ru条件に新しく入った銘柄を通知する。時刻はUTC。GitHubの都合で遅れることがある。
+# 毎朝(土日は残りの確認だけ)、oni-ru条件に新しく入った銘柄を通知する。時刻はUTC。GitHubの都合で遅れることがある。
 on:
   schedule:
-    - cron: "37 23 * * 0-4"  # 日本時間 月〜金 8:37
+    - cron: "37 23 * * *"  # 日本時間 毎朝 8:37
   workflow_dispatch:
     inputs:
       dry_run:
