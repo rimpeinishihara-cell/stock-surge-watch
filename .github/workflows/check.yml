@@ -3,7 +3,11 @@ name: Stock Surge Watch
 # GitHub Actions の schedule トリガーは実行が不安定(遅延・スキップ)なため、
 # 外部の cron-job.org から workflow_dispatch を毎日呼び出す運用にしている。
 # (README参照)
+# 下のscheduleは予備。16時の回が動かなかった日や、Yahoo!が落ちていて投稿を見送った日だけ投稿する。
 on:
+  schedule:
+    - cron: "43 7 * * 1-5"  # 日本時間 16:43
+    - cron: "43 8 * * 1-5"  # 日本時間 17:43(最後の回。取れた分だけで投稿する)
   workflow_dispatch:
     inputs:
       dry_run:
@@ -50,6 +54,7 @@ jobs:
         run: python scripts/main.py
 
       - name: Commit updated state
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
