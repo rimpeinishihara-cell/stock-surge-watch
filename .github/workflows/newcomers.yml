@@ -22,7 +22,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +33,13 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Restore earnings history
+        uses: actions/cache/restore@v4
+        with:
+          path: .cache
+          key: earnings-history-${{ github.run_id }}
+          restore-keys: earnings-history-
+
       - name: Check newcomers
         env:
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
@@ -41,6 +48,12 @@ jobs:
           NEWCOMER_CHANNEL_ID: ${{ vars.NEWCOMER_CHANNEL_ID }}
           EDINETDB_API_KEY: ${{ secrets.EDINETDB_API_KEY }}
         run: python scripts/newcomers.py
+
+      - name: Save earnings history
+        uses: actions/cache/save@v4
+        with:
+          path: .cache
+          key: earnings-history-${{ github.run_id }}
 
       - name: Commit updated state
         run: |
