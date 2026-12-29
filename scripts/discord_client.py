@@ -65,16 +65,19 @@ class DiscordClient:
 
 
     def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
-                    components: list | None = None) -> bool:
+                    components: list | None = None, silent: bool = False) -> bool:
         """
         見出し+銘柄ごとのブロックを、必ず1投稿で送る。送れたらTrue。
+        ボタンが25個を超える日だけ、残りのボタンを通知音なしの投稿で下に続ける。
         長い日は各ブロックの長い行を縮めて収め、全文をテキストファイルで添付する。
         """
         shown, shortened = fit_blocks(blocks, EMBED_TOTAL)
         payload = {"content": "\n".join(x for x in (header, footer) if x)[:2000],
                    "embeds": [{"description": d} for d in pack(shown)]}
         if components:
-            payload["components"] = components
+            payload["components"] = components[:MAX_ROWS]
+        if silent:
+            payload["flags"] = SILENT
         path = f"/channels/{channel_id}/messages"
         resp = None
         if shortened:
@@ -94,8 +97,29 @@ class DiscordClient:
             print("[discord] WARN 埋め込みが表示されないため通常の文字に切り替え")
             text = "\n\n".join([payload["content"], *fit_blocks(blocks, 1950 - len(payload["content"]))[0]])
             resp = self._request("PATCH", f"{path}/{sent['id']}", json={"content": text[:2000]})
-            return resp.status_code < 400
+            if resp.status_code >= 400:
+                return False
+        self._send_more_buttons(channel_id, components)
         return True
+
+    def _send_more_buttons(self, channel_id: str, components: list | None):
+        """1投稿に入りきらないボタンを、通知音なしの投稿で続ける。失敗しても本文は届いているので続行する。"""
+        for i in range(MAX_ROWS, len(components or []), MAX_ROWS):
+            self._request("POST", f"/channels/{channel_id}/messages", json={
+                "content": "🗑️ 非表示ボタンのつづき", "components": components[i:i + MAX_ROWS], "flags": SILENT})
+
+    def add_buttons(self, channel_id: str, message_id: str, content: str, components: list) -> bool:
+        """投稿済みのメッセージを書き換えてボタンを付ける。"""
+        resp = self._request("PATCH", f"/channels/{channel_id}/messages/{message_id}",
+                             json={"content": content[:2000], "components": components[:MAX_ROWS]})
+        if resp.status_code >= 400:
+            return False
+        self._send_more_buttons(channel_id, components)
+        return True
+
+
+MAX_ROWS = 5   # Discordの上限は1投稿5行(1行5個)
+SILENT = 4096  # 通知を鳴らさない投稿の印
 
 
 EMBED_TOTAL = 5800  # Discordの上限は1投稿の埋め込み合計6000文字

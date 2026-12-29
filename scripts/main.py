@@ -17,7 +17,9 @@ Yahoo!が落ちていて中身が揃わないときは投稿せず、後の予�
 最後の回(17時以降)は、取れた分だけで投稿する。
 """
 import os
+import re
 import time
+import unicodedata
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -55,6 +57,7 @@ USD_JPY_RATE = 150.0
 
 
 REPORT_STATE = "last_report.json"
+BUTTON_HINT = "🗑️ 下のボタンを1回押すと、その銘柄を一生非表示にします"
 
 
 def process_commands(client: DiscordClient, channel_id: str):
@@ -191,17 +194,38 @@ def build_report(shown, muted_count, total_found, cost_line=None, warnings=()):
     return header, blocks, "\n".join(footer)
 
 
-def report_buttons(codes):
-    """1投稿に付けられるボタンは5行までなので、5銘柄以内のときだけ非表示ボタンを付ける。"""
-    if not 0 < len(codes) <= 5:
-        return None
-    rows = []
-    for code in codes:
-        row = mute_buttons(code)[0]
-        for button in row["components"]:
-            button["label"] = f"{code} {button['label']}"
-        rows.append(row)
-    return rows
+def report_buttons(stocks) -> list:
+    """
+    非表示ボタンの行(1行5個まで)。5銘柄以内なら期間も選べる3つ、それより多い日は
+    1銘柄1個の「押すと一生非表示」にする。
+    """
+    if len(stocks) <= 5:
+        rows = []
+        for s in stocks:
+            row = mute_buttons(s["code"])[0]
+            for button in row["components"]:
+                button["label"] = f"{s['code']} {button['label']}"
+            rows.append(row)
+        return rows
+    buttons = [{"type": 2, "style": 2, "custom_id": f"mute:perm:{s['code']}",
+                "label": f"✕ {s['code']} {unicodedata.normalize('NFKC', s['name'])[:8]}".strip()} for s in stocks]
+    return [{"type": 1, "components": buttons[i:i + 5]} for i in range(0, len(buttons), 5)]
+
+
+def add_buttons_to_last_report(client, channel_id):
+    """投稿済みの最新の急騰分析に、あとから非表示ボタンを付ける(新しい通知は鳴らさない)。"""
+    reports = [m for m in client.get_messages_after(channel_id, None)
+               if m.get("author", {}).get("bot") and m.get("embeds") and "本日の値上がり率" in m.get("content", "")]
+    if not reports:
+        raise SystemExit("ボタンを付ける投稿が見つかりません")
+    last = reports[-1]
+    text = "\n".join(e.get("description", "") for e in last["embeds"])
+    mutes = commands.load_active_mute_codes()
+    stocks = [{"code": c, "name": n} for c, n in re.findall(r"^\*\*(\w{4}) (.+?)\*\*", text, re.M) if c not in mutes]
+    content = re.sub(r"\n非表示にするには: .*", "\n" + BUTTON_HINT, last["content"])
+    print(f"[main] {last['id']} に {len(stocks)}銘柄のボタンを付けます")
+    if not stocks or not client.add_buttons(channel_id, last["id"], content, report_buttons(stocks)):
+        raise SystemExit("ボタンを付けられませんでした")
 
 
 def main():
@@ -212,11 +236,20 @@ def main():
     now = datetime.now(JST)
     today = now.date().isoformat()
     last_try = dry_run or now.hour >= 17
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and storage.load(REPORT_STATE, {}).get("date") == today:
-        print("[main] 今日の分は投稿済みのため、予備の回は何もしません")
-        return
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+        # GitHubの予約実行は何時間も遅れることがある。夜中や翌朝に届いた予備の回では投稿しない
+        if not 16 <= now.hour <= 20:
+            print(f"[main] 予備の回が遅れて{now:%H:%M}に動いたため、何もしません")
+            return
+        last = storage.load(REPORT_STATE, {})
+        if last.get("date") == today and last.get("time", "") >= "15:30":
+            print("[main] 今日の分は投稿済みのため、予備の回は何もしません")
+            return
 
     client = DiscordClient(token)
+    if os.environ.get("ADD_BUTTONS", "").lower() == "true":
+        add_buttons_to_last_report(client, channel_id)
+        return
 
     # 1. コマンド処理を先に行う(ミュート設定を直後の判定に反映させるため)
     process_commands(client, channel_id)
@@ -228,7 +261,7 @@ def main():
     if surges is None:
         if last_try and not dry_run:
             client.send_message(channel_id, "⚠️ 本日の急騰分析は、Yahoo!ファイナンスの障害のため作れませんでした。")
-            storage.save(REPORT_STATE, {"date": today})
+            storage.save(REPORT_STATE, {"date": today, "time": f"{now:%H:%M}"})
         raise SystemExit("値上がり率ランキングを取得できませんでした" + ("" if last_try else "(後の回でやり直します)"))
     total_found = len(surges)
 
@@ -287,12 +320,12 @@ def main():
     header, blocks, footer = build_report(shown, muted_count, total_found, cost_line, warnings)
     print("\n---\n".join([header, *blocks, footer]))
     if not dry_run:
-        buttons = report_buttons([s["code"] for s in shown])
-        if shown and not buttons:
-            footer += "\n非表示にするには: `!mute 1234 90日`（期間なしで無期限）"
+        buttons = report_buttons(shown)
+        if len(shown) > 5:
+            footer = "\n".join(x for x in (footer, BUTTON_HINT) if x)
         if not client.send_report(channel_id, header, blocks, footer, buttons):
             raise SystemExit("Discordへの投稿に失敗しました")
-        storage.save(REPORT_STATE, {"date": today})
+        storage.save(REPORT_STATE, {"date": today, "time": f"{now:%H:%M}"})
 
 
 if __name__ == "__main__":

@@ -130,6 +130,10 @@ def main():
             raise SystemExit("Discordへの投稿に失敗しました")
         print("[pts] テスト投稿 OK")
         return
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and now.hour < 17:
+        # 予約実行が日付をまたいで遅れると、前の晩の値段を今日の決算のものと取り違える
+        print(f"[pts] 予約の回が遅れて{now:%H:%M}に動いたため、何もしません")
+        return
     today = now.date()
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
     state = storage.load(STATE_FILE, {})
@@ -162,7 +166,7 @@ def main():
     if not dry_run:
         client = DiscordClient(os.environ["DISCORD_BOT_TOKEN"])
         channel = os.environ.get("PTS_CHANNEL_ID") or os.environ["CHANNEL_ID"]
-        if not client.send_report(channel, header, blocks, footer, surge.report_buttons([s["code"] for s in hits])):
+        if not client.send_report(channel, header, blocks, footer, surge.report_buttons(hits)):
             raise SystemExit("Discordへの投稿に失敗しました(次回やり直します)")
         storage.save(STATE_FILE, {"date": today.isoformat(), "codes": sorted(set(notified) | {s["code"] for s in hits})})
 

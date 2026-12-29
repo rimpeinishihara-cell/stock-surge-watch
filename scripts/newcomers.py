@@ -438,7 +438,9 @@ def main():
         if not dry_run:
             client = DiscordClient(os.environ["DISCORD_BOT_TOKEN"])
             channel = os.environ.get("NEWCOMER_CHANNEL_ID") or os.environ["CHANNEL_ID"]
-            if not client.send_report(channel, header, blocks, footer):
+            # 予約実行が遅れて夜中や朝になったときは、通知音を鳴らさずに投稿する
+            late = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not 17 <= datetime.now(JST).hour <= 22
+            if not client.send_report(channel, header, blocks, footer, silent=late):
                 raise SystemExit("Discordへの投稿に失敗しました(次回やり直します)")
     if not dry_run:  # 試運転で「確認済み」にすると本番で通知されなくなる
         storage.save(STATE_FILE, state)
