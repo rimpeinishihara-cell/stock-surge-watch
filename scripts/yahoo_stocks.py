@@ -55,6 +55,9 @@ def _request_page(url: str, marker: str):
     except requests.RequestException as e:
         print(f"[yahoo_stocks] ERROR {url}: {type(e).__name__}")
         return None, True
+    if resp.status_code == 404 and re.search(r"/quote/\w+\.T(?=/|$)", url):
+        # 東証以外(名証・札証・福証)の銘柄。市場の記号を外すとYahoo!が正しい市場のページへ案内する
+        return _request_page(re.sub(r"(/quote/\w+)\.T(?=/|$)", r"\1", url), marker)
     if resp.status_code != 200:
         print(f"[yahoo_stocks] ERROR {url}: HTTP {resp.status_code}")
         return None, resp.status_code >= 500
