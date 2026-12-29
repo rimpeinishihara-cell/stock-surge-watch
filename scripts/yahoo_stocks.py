@@ -19,6 +19,7 @@ Human Verification(CAPTCHA)がGitHub ActionsのIPを含むデータセンター�
 """
 import re
 import time
+import unicodedata
 
 import requests
 from bs4 import BeautifulSoup
@@ -34,15 +35,16 @@ BASE_URL = "https://finance.yahoo.co.jp"
 KABUTAN_RANKING_TITLE_PREFIX = "本日のランキング【値上がり率】"
 
 
-PAGE_INTERVAL_SEC = 1.0
-RECOVERY_WAIT_SEC = 60
-RECOVERY_BUDGET_SEC = 10 * 60  # サーバーエラーの回復を待つ時間の、1回の実行での合計
+# 短時間に読みすぎると、Yahoo!はしばらくHTTP 500を返す。間隔を空け、返されたら休み、直らなければ止める。
+PAGE_INTERVAL_SEC = 2.0
+RECOVERY_WAITS_SEC = (60, 120, 180, 240)  # 1回の実行での休憩(合計10分)。使い切ったら以後は読みに行かない
 _last_page_at = 0.0
-_recovery_waited = 0
+_recoveries = 0
+_stopped = False
 
 
 def _request_page(url: str, marker: str):
-    """1秒以上の間隔を空けて1回取得する。戻り値: (HTML or None, 待てば直る見込みがあるか)"""
+    """間隔を空けて1回取得する。戻り値: (HTML or None, 待てば直る見込みがあるか)"""
     global _last_page_at
     wait = PAGE_INTERVAL_SEC - (time.time() - _last_page_at)
     if wait > 0:
@@ -67,19 +69,21 @@ def _request_page(url: str, marker: str):
 
 def get_quote_page(url: str, marker: str = "<article"):
     """
-    個別銘柄ページ(株価・ニュース・掲示板・記事)のHTMLを返す。取得できなければNone。
-    Yahoo!側のサーバーエラーは、間を空けて合計RECOVERY_BUDGET_SECまで回復を待つ。
-    待ち時間を使い切った後は、各ページ1回だけ試す。
+    Yahoo!のページのHTMLを返す。取得できなければNone。
+    サーバーエラーのときはRECOVERY_WAITS_SECの順に休んでから読み直し、使い切ったらその実行では読むのをやめる。
     """
-    global _recovery_waited
+    global _recoveries, _stopped
+    if _stopped:
+        return None
     html, temporary = _request_page(url, marker)
-    if html is None and temporary and _recovery_waited < RECOVERY_BUDGET_SEC:
-        time.sleep(5)
-        html, temporary = _request_page(url, marker)
-    while html is None and temporary and _recovery_waited < RECOVERY_BUDGET_SEC:
-        _recovery_waited += RECOVERY_WAIT_SEC
-        print(f"[yahoo_stocks] {RECOVERY_WAIT_SEC}秒待って再試行 (累計{_recovery_waited}秒)")
-        time.sleep(RECOVERY_WAIT_SEC)
+    while html is None and temporary:
+        if _recoveries >= len(RECOVERY_WAITS_SEC):
+            print("[yahoo_stocks] 休んでも回復しないため、この回はYahoo!を読むのをやめます")
+            _stopped = True
+            return None
+        print(f"[yahoo_stocks] {RECOVERY_WAITS_SEC[_recoveries]}秒休んで再試行")
+        time.sleep(RECOVERY_WAITS_SEC[_recoveries])
+        _recoveries += 1
         html, temporary = _request_page(url, marker)
     return html
 
@@ -98,12 +102,7 @@ def get_surge_list(threshold_pct: float = 10.0, max_pages: int = 25):
     results = []
     for page in range(1, max_pages + 1):
         url = f"{RANKING_URL}?market=all" + (f"&page={page}" if page > 1 else "")
-        html = None
-        for _ in range(3):
-            html, temporary = _request_page(url, "<table")
-            if html is not None or not temporary:
-                break
-            time.sleep(5)
+        html = get_quote_page(url, marker="<table")
         table = BeautifulSoup(html, "html.parser").select_one("#item table") if html else None
         if not table:
             print(f"[yahoo_stocks] ERROR ranking page={page}: 取得できず")
@@ -185,6 +184,25 @@ def get_stock_news(code: str, max_items: int = 10):
         if len(items) >= max_items:
             break
     return items
+
+
+# 銘柄固有の材料ではない、市況・一覧・定型の記事
+_GENERIC_RE = re.compile(
+    r"ランキング|大引け|前引け|前場|後場|寄り付き|\[PTS\]|ダイジェスト|指数|イベント|発表予定|注目すべき|総ザライ"
+    r"|インパクト銘柄|ストップ高[／・]|ストップ高銘柄|本日の【|関連株|個人投資家の予想|買われた株|銘柄一覧|スケジュール|テクニカル|動いた株|など\d*社?$"
+)
+
+
+def headline_comment(code: str, name: str):
+    """株探のランキング記事に短評が無い銘柄に出す、社名入りの当日のニュース見出し(株探を優先)。無ければNone。"""
+    key = unicodedata.normalize("NFKC", name).replace(" ", "").lower()[:4]
+    news = [n for n in get_stock_news(code, max_items=20)
+            if re.fullmatch(r"\d{1,2}:\d{2}", n["datetime"]) and not _GENERIC_RE.search(n["title"])
+            and key in unicodedata.normalize("NFKC", n["title"]).replace(" ", "").lower()]
+    if not news:
+        return None
+    best = next((n for n in news if n["media"] == "株探ニュース"), news[0])
+    return f"{best['title']}（{best['media']} {best['datetime']}）"
 
 
 # "<" と ">" の前後の改行の入り方はYahoo!側のHTML変更で変わるため、空白・改行を問わず拾う

@@ -14,7 +14,6 @@ URLS = [
     f"{Y}/stocks/ranking/up?market=all",
     f"{Y}/quote/7203.T", f"{Y}/quote/7203.T/news", f"{Y}/quote/7203.T/forum",
     f"{Y}/quote/192A.T", f"{Y}/quote/192A.T/news", f"{Y}/quote/192A.T/forum",
-    "https://minkabu.jp/stock/192A", "https://minkabu.jp/stock/192A/news",
     "https://www.jpx.co.jp/listing/event-schedules/financial-announcement/index.html",
     "https://edinetdb.jp/llms.txt",
 ]

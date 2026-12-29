@@ -4,14 +4,17 @@ GitHub Actions から毎日実行されるメイン処理。
 やること:
   1. コマンド用チャンネル(通知先と同じチャンネル)の新着メッセージを読み、
      !mute などのコマンドを実行して返信
-  2. Yahoo!ファイナンス(落ちていればみんかぶ)の値上がり率ランキングから、+10%(既定)以上の銘柄を取得
+  2. Yahoo!ファイナンスの値上がり率ランキングから、+10%(既定)以上の銘柄を取得
   3. ミュート銘柄を除外
   4. 株探(kabutan)発の「本日のランキング【値上がり率】」記事(Yahoo!ファイナンス
      ニュース経由)から、銘柄ごとの短評をそのまま抜粋する(AIには推測させない)。
-     短評が無い銘柄は、みんかぶに配信された株探などの見出しで補う
+     短評が無い銘柄は、同じくYahoo!に配信された当日のニュース見出しで補う
   5. 各銘柄について、前営業日15:30以降のYahoo!ファイナンス掲示板の投稿を集め、
      「掲示板の声まとめ」を作る(無料のGemini優先。残った分だけ上限額つきでClaude)
   6. Discordに投稿する
+
+Yahoo!が落ちていて中身が揃わないときは投稿せず、後の予備の回(check.ymlのschedule)でやり直す。
+最後の回(17時以降)は、取れた分だけで投稿する。
 """
 import os
 import time
@@ -20,7 +23,6 @@ from zoneinfo import ZoneInfo
 
 import cards
 import commands
-import minkabu
 import research
 import storage
 import yahoo_stocks
@@ -51,6 +53,9 @@ PRICE_TABLE_USD = {
 }
 # 為替は概算の固定レート(厳密なリアルタイムレートは取得していない)
 USD_JPY_RATE = 150.0
+
+
+REPORT_STATE = "last_report.json"
 
 
 def process_commands(client: DiscordClient, channel_id: str):
@@ -204,6 +209,13 @@ def main():
     channel_id = os.environ["CHANNEL_ID"]
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
 
+    now = datetime.now(JST)
+    today = now.date().isoformat()
+    last_try = dry_run or now.hour >= 17
+    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and storage.load(REPORT_STATE, {}).get("date") == today:
+        print("[main] 今日の分は投稿済みのため、予備の回は何もしません")
+        return
+
     client = DiscordClient(token)
 
     # 1. コマンド処理を先に行う(ミュート設定を直後の判定に反映させるため)
@@ -214,10 +226,10 @@ def main():
     # 2. 値上がり率ランキングを取得
     surges = yahoo_stocks.get_surge_list(THRESHOLD_PCT)
     if surges is None:
-        print("[main] Yahoo!のランキングを取得できないため、みんかぶに切り替え")
-        surges = minkabu.get_surge_list(THRESHOLD_PCT)
-    if surges is None:
-        raise SystemExit("Yahoo!・みんかぶとも、値上がり率ランキングを取得できませんでした")
+        if last_try and not dry_run:
+            client.send_message(channel_id, "⚠️ 本日の急騰分析は、Yahoo!ファイナンスの障害のため作れませんでした。")
+            storage.save(REPORT_STATE, {"date": today})
+        raise SystemExit("値上がり率ランキングを取得できませんでした" + ("" if last_try else "(後の回でやり直します)"))
     total_found = len(surges)
 
     # 3. ミュート銘柄を除外
@@ -233,11 +245,15 @@ def main():
 
     # 5. 各銘柄の前営業日15:30以降の掲示板投稿を集め、声をまとめる
     for s in surges:
-        s["kabutan_comment"] = (
-            kabutan_comments.get(s["code"]) or minkabu.headline_comment(s["code"], bbs_cutoff) or "記載なし"
-        )
         s["bbs_posts"] = research.get_yahoo_bbs(s["code"], bbs_cutoff)
         s["bbs_summary"] = None
+    missing = sum(1 for s in surges if s["bbs_posts"] is None)
+    if missing * 2 > len(surges) and not last_try:
+        raise SystemExit(f"Yahoo!の障害で{len(surges)}件中{missing}件を取得できないため、投稿せず後の回でやり直します")
+    for s in surges:
+        s["kabutan_comment"] = (
+            kabutan_comments.get(s["code"]) or yahoo_stocks.headline_comment(s["code"], s["name"]) or "記載なし"
+        )
 
     targets = [s for s in surges if s["bbs_posts"]]  # 投稿ゼロの銘柄にはAIを使わない
     gemini_calls, gemini_reason = summarize_with_gemini(targets, bbs_cutoff)
@@ -286,6 +302,7 @@ def main():
                 print(f"[main] 画像の作成・送信に失敗: {type(e).__name__}: {e}")
         if not sent and not client.send_report(channel_id, header, blocks, footer, buttons):
             raise SystemExit("Discordへの投稿に失敗しました")
+        storage.save(REPORT_STATE, {"date": today})
 
 
 if __name__ == "__main__":
