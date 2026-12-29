@@ -64,19 +64,6 @@ class DiscordClient:
             self._request("POST", f"/channels/{channel_id}/messages", json=payload)
 
 
-    def send_images(self, channel_id: str, content: str, images: list,
-                    components: list | None = None) -> bool:
-        """画像(PNG)を本文つきの1投稿で送る。送れたらTrue。"""
-        payload = {"content": content[:2000]}
-        if components:
-            payload["components"] = components
-        resp = self._request(
-            "POST", f"/channels/{channel_id}/messages", headers={"Content-Type": None},
-            data={"payload_json": json.dumps(payload, ensure_ascii=False)},
-            files={f"files[{i}]": (f"surge_{i + 1}.png", png, "image/png") for i, png in enumerate(images)},
-        )
-        return resp.status_code < 400
-
     def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
                     components: list | None = None) -> bool:
         """

@@ -21,7 +21,6 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-import cards
 import commands
 import research
 import storage
@@ -177,13 +176,14 @@ def build_report(shown, muted_count, total_found, cost_line=None, warnings=()):
         f"**📈 本日の値上がり率+{THRESHOLD_PCT:.0f}%以上 検知**（{now_str} JST時点）\n"
         f"検知: {total_found}件 / 表示: {len(shown)}件"
         + (f" / ミュート銘柄で非表示: {muted_count}件" if muted_count else "")
+        + ("\n🗣️=掲示板まとめ　📰=株探コメント" if shown else "")
     )
     if not shown:
         header += "\n\n該当する銘柄はありませんでした。"
     blocks = [
         f"**{s['code']} {s['name']}**  **+{s['change_pct']:.1f}%**  ({s['price']}円)\n"
-        f"🗣️ 掲示板まとめ: {s['bbs_summary']}\n"
-        f"📰 株探コメント: {s['kabutan_comment']}"
+        f"🗣️ {s['bbs_summary']}"
+        + (f"\n📰 {s['kabutan_comment']}" if s["kabutan_comment"] != "記載なし" else "")
         for s in shown
     ]
     footer = [cost_line] if cost_line else []
@@ -286,21 +286,11 @@ def main():
 
     header, blocks, footer = build_report(shown, muted_count, total_found, cost_line, warnings)
     print("\n---\n".join([header, *blocks, footer]))
-    if dry_run:
-        if shown:
-            print(f"[main] 画像 {len(cards.render('試運転', shown))}枚を作成できました(送信はしません)")
-    else:
+    if not dry_run:
         buttons = report_buttons([s["code"] for s in shown])
         if shown and not buttons:
             footer += "\n非表示にするには: `!mute 1234 90日`（期間なしで無期限）"
-        sent = False
-        if shown:
-            try:
-                title = f"急騰分析 {datetime.now(JST):%Y/%m/%d}  +{THRESHOLD_PCT:.0f}%以上"
-                sent = client.send_images(channel_id, f"{header}\n{footer}", cards.render(title, shown), buttons)
-            except Exception as e:  # 画像を作れない日も、文字の1投稿で必ず届ける
-                print(f"[main] 画像の作成・送信に失敗: {type(e).__name__}: {e}")
-        if not sent and not client.send_report(channel_id, header, blocks, footer, buttons):
+        if not client.send_report(channel_id, header, blocks, footer, buttons):
             raise SystemExit("Discordへの投稿に失敗しました")
         storage.save(REPORT_STATE, {"date": today})
 

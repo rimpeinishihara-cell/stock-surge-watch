@@ -1,5 +1,5 @@
 """
-「oni-ru」条件に新しく入った銘柄をDiscordに通知する(平日の朝に1回実行)。
+「oni-ru」条件に新しく入った銘柄をDiscordに通知する(毎朝1回実行。土日は見きれなかった分の続き)。
 
 条件(すべて満たす):
   - 四半期(3か月)売上高   前年同期比 +20%以上
@@ -28,7 +28,7 @@ MIN_Q_SALES = 20.0
 MIN_Q_OP = 100.0
 MIN_FY_OP = 30.0
 
-MAX_REQUESTS = int(os.environ.get("EDINETDB_MAX_REQUESTS") or "90")
+MAX_REQUESTS = int(os.environ.get("EDINETDB_MAX_REQUESTS") or "95")
 LOOKBACK_DAYS = 7
 MAX_WAIT_DAYS = 7  # 決算の数値がこの日数たっても載らない銘柄はあきらめる
 KEEP_DONE_DAYS = 30
@@ -185,7 +185,7 @@ def fetch_disclosures(api, today):
         offset += 1000
 
 
-def run(api, state, today):
+def run(api, state, today, skip=()):
     """stateを更新し、(新規銘柄のリスト, 集計) を返す。"""
     done = state.setdefault("done", {})
     queue = state.setdefault("queue", {})
@@ -195,6 +195,8 @@ def run(api, state, today):
         raise RuntimeError("通期増益の会社一覧が空でした(データ元の異常の可能性)")
     for e in fetch_disclosures(api, today):
         ec, date = e.get("edinet_code"), e.get("event_date")
+        if (e.get("sec_code") or "")[:4] in skip:  # ミュート中の銘柄には回数を使わない
+            continue
         if not ec or not date or f"{ec}:{date}" in done or ec in queue:
             continue
         if "通期" not in (e.get("title") or "") and ec not in growers:
@@ -256,8 +258,8 @@ def main():
         return
     api = Api(key)
     state = storage.load(STATE_FILE, {})
-    found, stats = run(api, state, datetime.now(JST).date())
     mutes = commands.load_active_mute_codes()
+    found, stats = run(api, state, datetime.now(JST).date(), mutes)
     shown = [f for f in found if f["code"] not in mutes]
     print(f"[newcomers] API {api.used}回 / 確認 {stats['checked']}社 / 新規 {len(found)}件 / "
           f"データ不足 {stats['unknown']} / 数値が載らず断念 {stats['gave_up']} / 残り {stats['left']}社")
