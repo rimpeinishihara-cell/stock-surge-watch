@@ -130,12 +130,12 @@ def main():
             raise SystemExit("Discordへの投稿に失敗しました")
         print("[pts] テスト投稿 OK")
         return
-    if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and now.hour < 17:
-        # 予約実行が日付をまたいで遅れると、前の晩の値段を今日の決算のものと取り違える
-        print(f"[pts] 予約の回が遅れて{now:%H:%M}に動いたため、何もしません")
+    dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
+    if now.hour < 17 and not dry_run:
+        # 夕方より前だと、前の晩の値段を今日の決算のものと取り違える
+        print(f"[pts] 起動OK。{now:%H:%M}は夜間PTSの時間外のため、何もしません")
         return
     today = now.date()
-    dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
     state = storage.load(STATE_FILE, {})
     notified = state.get("codes", []) if state.get("date") == today.isoformat() else []
 

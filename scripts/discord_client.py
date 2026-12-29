@@ -65,7 +65,7 @@ class DiscordClient:
 
 
     def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
-                    buttons: list | None = None, silent: bool = False) -> bool:
+                    buttons: list | None = None) -> bool:
         """
         見出し+銘柄ごとのブロックを、必ず1投稿で送る。送れたらTrue。
         buttons(銘柄ごとのボタンの行)があるときは、各銘柄のすぐ下に置く形で送る(send_stocks)。
@@ -76,8 +76,6 @@ class DiscordClient:
         shown, shortened = fit_blocks(blocks, EMBED_TOTAL)
         payload = {"content": "\n".join(x for x in (header, footer) if x)[:2000],
                    "embeds": [{"description": d} for d in pack(shown)]}
-        if silent:
-            payload["flags"] = SILENT
         path = f"/channels/{channel_id}/messages"
         resp = None
         if shortened:

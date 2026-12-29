@@ -409,6 +409,11 @@ def main():
         return
 
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
+    now = datetime.now(JST)
+    if now.hour < 17 and not dry_run:
+        # 当日の決算が載るのは18時台。その前に動くと、1日100回の枠を先に使ってしまう
+        print(f"[newcomers] 起動OK。{now:%H:%M}はまだ当日分が載っていないため、何もしません")
+        return
     key = os.environ.get("EDINETDB_API_KEY")
     if not key:
         print("::warning::EDINETDB_API_KEY が未設定のため何もしません")
@@ -438,9 +443,7 @@ def main():
         if not dry_run:
             client = DiscordClient(os.environ["DISCORD_BOT_TOKEN"])
             channel = os.environ.get("NEWCOMER_CHANNEL_ID") or os.environ["CHANNEL_ID"]
-            # 予約実行が遅れて夜中や朝になったときは、通知音を鳴らさずに投稿する
-            late = os.environ.get("GITHUB_EVENT_NAME") == "schedule" and not 17 <= datetime.now(JST).hour <= 22
-            if not client.send_report(channel, header, blocks, footer, silent=late):
+            if not client.send_report(channel, header, blocks, footer):
                 raise SystemExit("Discordへの投稿に失敗しました(次回やり直します)")
     if not dry_run:  # 試運転で「確認済み」にすると本番で通知されなくなる
         storage.save(STATE_FILE, state)
