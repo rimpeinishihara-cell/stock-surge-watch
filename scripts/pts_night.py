@@ -121,6 +121,15 @@ def main():
     from discord_client import DiscordClient
 
     now = datetime.now(JST)
+    if os.environ.get("TEST_POST", "").lower() == "true":  # 投稿先と見た目の確認だけ。データは取らない
+        sample = {"code": "0000", "name": "テスト銘柄", "change_pct": 12.3, "price": "1,234", "time": f"{now:%H:%M}",
+                  "bbs_summary": "ここに掲示板の要約が入ります", "news": [{"datetime": f"{now:%m/%d %H:%M}", "title": "ここにニュースの見出しが入ります"}]}
+        header = "🧪 テスト投稿（実際の銘柄ではありません）\n" + f"**🌙 決算銘柄の夜間PTS +{THRESHOLD_PCT:.0f}%以上 1件**（{now:%Y-%m-%d %H:%M} JST時点）"
+        channel = os.environ.get("PTS_CHANNEL_ID") or os.environ["CHANNEL_ID"]
+        if not DiscordClient(os.environ["DISCORD_BOT_TOKEN"]).send_report(channel, header, [format_stock(sample)]):
+            raise SystemExit("Discordへの投稿に失敗しました")
+        print("[pts] テスト投稿 OK")
+        return
     today = now.date()
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
     state = storage.load(STATE_FILE, {})

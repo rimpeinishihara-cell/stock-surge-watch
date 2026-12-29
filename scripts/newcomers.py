@@ -398,6 +398,16 @@ def main():
     import yahoo_stocks
     from discord_client import DiscordClient
 
+    if os.environ.get("TEST_POST", "").lower() == "true":  # 投稿先と見た目の確認だけ。データは取らない
+        sample = {"code": "0000", "name": "テスト銘柄", "date": datetime.now(JST).date().isoformat(), "key": (2027, 3, 2),
+                  "q_sales": 50.0, "q_op": 200.0, "fy_op": 100.0, "cap": 300}
+        header, blocks, footer = build_report([sample], 0, {"left": 0})
+        channel = os.environ.get("NEWCOMER_CHANNEL_ID") or os.environ["CHANNEL_ID"]
+        if not DiscordClient(os.environ["DISCORD_BOT_TOKEN"]).send_report(channel, "🧪 テスト投稿（実際の銘柄ではありません）\n" + header, blocks, footer):
+            raise SystemExit("Discordへの投稿に失敗しました")
+        print("[newcomers] テスト投稿 OK")
+        return
+
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
     key = os.environ.get("EDINETDB_API_KEY")
     if not key:
