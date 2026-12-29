@@ -1,0 +1,22 @@
+name: Source Health Check
+
+# 取得元のサイトがGitHubから読めるかを調べる。投稿も保存もしない。手動実行のみ。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Diagnose
+        run: python scripts/diag.py
