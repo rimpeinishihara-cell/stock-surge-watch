@@ -65,17 +65,17 @@ class DiscordClient:
 
 
     def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
-                    components: list | None = None, silent: bool = False) -> bool:
+                    buttons: list | None = None, silent: bool = False) -> bool:
         """
         見出し+銘柄ごとのブロックを、必ず1投稿で送る。送れたらTrue。
-        ボタンが25個を超える日だけ、残りのボタンを通知音なしの投稿で下に続ける。
+        buttons(銘柄ごとのボタンの行)があるときは、各銘柄のすぐ下に置く形で送る(send_stocks)。
         長い日は各ブロックの長い行を縮めて収め、全文をテキストファイルで添付する。
         """
+        if buttons:
+            return self.send_stocks(channel_id, "\n".join(x for x in (header, footer) if x), blocks, buttons)
         shown, shortened = fit_blocks(blocks, EMBED_TOTAL)
         payload = {"content": "\n".join(x for x in (header, footer) if x)[:2000],
                    "embeds": [{"description": d} for d in pack(shown)]}
-        if components:
-            payload["components"] = components[:MAX_ROWS]
         if silent:
             payload["flags"] = SILENT
         path = f"/channels/{channel_id}/messages"
@@ -97,31 +97,46 @@ class DiscordClient:
             print("[discord] WARN 埋め込みが表示されないため通常の文字に切り替え")
             text = "\n\n".join([payload["content"], *fit_blocks(blocks, 1950 - len(payload["content"]))[0]])
             resp = self._request("PATCH", f"{path}/{sent['id']}", json={"content": text[:2000]})
+            return resp.status_code < 400
+        return True
+
+    def send_stocks(self, channel_id: str, header: str, blocks: list, buttons: list, edit_id: str | None = None) -> bool:
+        """
+        「銘柄の文章→その銘柄のボタン」を上から順に並べて送る。
+        1投稿の部品は40個まで(1銘柄で5個使う)なので8銘柄ごとに分け、通知が鳴るのは最初の投稿だけにする。
+        edit_idを渡すと、最初の投稿は新規ではなくその投稿の書き換えになる。
+        """
+        path = f"/channels/{channel_id}/messages"
+        pairs = list(zip(blocks, buttons, strict=True))
+        pages = [pairs[:STOCKS_PER_POST - 1]]  # 1投稿目は見出しの分だけ少ない
+        pages += [pairs[i:i + STOCKS_PER_POST] for i in range(STOCKS_PER_POST - 1, len(pairs), STOCKS_PER_POST)]
+        for n, page in enumerate(pages):
+            head = header[:1500] if n == 0 else ""
+            texts, _ = fit_blocks([b for b, _ in page], V2_TEXT - len(head))
+            parts = [{"type": 10, "content": head}] if head else []
+            for text, (_, row) in zip(texts, page):
+                parts += [{"type": 10, "content": text}, row]
+            payload = {"flags": V2 | (SILENT if n else 0), "components": parts}
+            if n == 0 and edit_id:
+                resp = self._request("PATCH", f"{path}/{edit_id}",
+                                     json={**payload, "content": None, "embeds": []})
+            else:
+                resp = self._request("POST", path, json=payload)
             if resp.status_code >= 400:
-                return False
-        self._send_more_buttons(channel_id, components)
+                if n == 0:
+                    return False
+                # 1投稿目は届いているので、全体のやり直し(二重通知)はしない
+                print(f"::error::急騰などの投稿の{n + 1}件目を送れませんでした")
         return True
 
-    def _send_more_buttons(self, channel_id: str, components: list | None):
-        """1投稿に入りきらないボタンを、通知音なしの投稿で続ける。失敗しても本文は届いているので続行する。"""
-        for i in range(MAX_ROWS, len(components or []), MAX_ROWS):
-            self._request("POST", f"/channels/{channel_id}/messages", json={
-                "content": "🗑️ 非表示ボタンのつづき", "components": components[i:i + MAX_ROWS], "flags": SILENT})
-
-    def add_buttons(self, channel_id: str, message_id: str, content: str, components: list) -> bool:
-        """投稿済みのメッセージを書き換えてボタンを付ける。"""
-        resp = self._request("PATCH", f"/channels/{channel_id}/messages/{message_id}",
-                             json={"content": content[:2000], "components": components[:MAX_ROWS]})
-        if resp.status_code >= 400:
-            return False
-        self._send_more_buttons(channel_id, components)
-        return True
+    def delete_message(self, channel_id: str, message_id: str):
+        self._request("DELETE", f"/channels/{channel_id}/messages/{message_id}")
 
 
-MAX_ROWS = 5   # Discordの上限は1投稿5行(1行5個)
-SILENT = 4096  # 通知を鳴らさない投稿の印
-
-
+STOCKS_PER_POST = 8
+V2_TEXT = 3900  # 部品を並べる形式の文字数の上限は1投稿4000文字
+V2 = 1 << 15    # 文章とボタンを自由に並べる形式(Components V2)の印
+SILENT = 4096   # 通知を鳴らさない投稿の印
 EMBED_TOTAL = 5800  # Discordの上限は1投稿の埋め込み合計6000文字
 EMBED_EACH = 4000
 
