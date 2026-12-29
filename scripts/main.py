@@ -4,10 +4,11 @@ GitHub Actions から毎日実行されるメイン処理。
 やること:
   1. コマンド用チャンネル(通知先と同じチャンネル)の新着メッセージを読み、
      !mute などのコマンドを実行して返信
-  2. Yahoo!ファイナンスの値上がり率ランキングから、+10%(既定)以上の銘柄を取得
+  2. Yahoo!ファイナンス(落ちていればみんかぶ)の値上がり率ランキングから、+10%(既定)以上の銘柄を取得
   3. ミュート銘柄を除外
   4. 株探(kabutan)発の「本日のランキング【値上がり率】」記事(Yahoo!ファイナンス
-     ニュース経由)から、銘柄ごとの短評をそのまま抜粋する(AIには推測させない)
+     ニュース経由)から、銘柄ごとの短評をそのまま抜粋する(AIには推測させない)。
+     短評が無い銘柄は、みんかぶに配信された株探などの見出しで補う
   5. 各銘柄について、前営業日15:30以降のYahoo!ファイナンス掲示板の投稿を集め、
      「掲示板の声まとめ」を作る(無料のGemini優先。残った分だけ上限額つきでClaude)
   6. Discordに投稿する
@@ -19,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 import cards
 import commands
+import minkabu
 import research
 import storage
 import yahoo_stocks
@@ -211,6 +213,11 @@ def main():
 
     # 2. 値上がり率ランキングを取得
     surges = yahoo_stocks.get_surge_list(THRESHOLD_PCT)
+    if surges is None:
+        print("[main] Yahoo!のランキングを取得できないため、みんかぶに切り替え")
+        surges = minkabu.get_surge_list(THRESHOLD_PCT)
+    if surges is None:
+        raise SystemExit("Yahoo!・みんかぶとも、値上がり率ランキングを取得できませんでした")
     total_found = len(surges)
 
     # 3. ミュート銘柄を除外
@@ -226,7 +233,9 @@ def main():
 
     # 5. 各銘柄の前営業日15:30以降の掲示板投稿を集め、声をまとめる
     for s in surges:
-        s["kabutan_comment"] = kabutan_comments.get(s["code"]) or "記載なし"
+        s["kabutan_comment"] = (
+            kabutan_comments.get(s["code"]) or minkabu.headline_comment(s["code"], bbs_cutoff) or "記載なし"
+        )
         s["bbs_posts"] = research.get_yahoo_bbs(s["code"], bbs_cutoff)
         s["bbs_summary"] = None
 

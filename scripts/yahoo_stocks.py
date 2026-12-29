@@ -36,7 +36,7 @@ KABUTAN_RANKING_TITLE_PREFIX = "本日のランキング【値上がり率】"
 
 PAGE_INTERVAL_SEC = 1.0
 RECOVERY_WAIT_SEC = 60
-RECOVERY_BUDGET_SEC = 6 * 60  # サーバーエラーの回復を待つ時間の、1回の実行での合計
+RECOVERY_BUDGET_SEC = 10 * 60  # サーバーエラーの回復を待つ時間の、1回の実行での合計
 _last_page_at = 0.0
 _recovery_waited = 0
 
@@ -93,25 +93,21 @@ def get_surge_list(threshold_pct: float = 10.0, max_pages: int = 25):
     """
     日本株ランキング(値上がり率・全市場)を上位ページから取得し、threshold_pct(%)以上の
     銘柄だけを返す。ランキングは降順なので、閾値を下回った時点で打ち切る。
+    途中で取得に失敗したらNone(「該当なし」の[]と区別する)。
     """
     results = []
     for page in range(1, max_pages + 1):
-        params = {"market": "all"}
-        if page > 1:
-            params["page"] = page
-        try:
-            resp = requests.get(RANKING_URL, params=params, headers=HEADERS, timeout=20)
-        except requests.RequestException as e:
-            print(f"[yahoo_stocks] ERROR ranking page={page}: {e}")
-            break
-        if resp.status_code != 200:
-            print(f"[yahoo_stocks] ERROR ranking page={page} status={resp.status_code}")
-            break
-        resp.encoding = "utf-8"
-        soup = BeautifulSoup(resp.text, "html.parser")
-        table = soup.select_one("#item table")
+        url = f"{RANKING_URL}?market=all" + (f"&page={page}" if page > 1 else "")
+        html = None
+        for _ in range(3):
+            html, temporary = _request_page(url, "<table")
+            if html is not None or not temporary:
+                break
+            time.sleep(5)
+        table = BeautifulSoup(html, "html.parser").select_one("#item table") if html else None
         if not table:
-            break
+            print(f"[yahoo_stocks] ERROR ranking page={page}: 取得できず")
+            return None
         rows = table.select("tbody tr")
         if not rows:
             break
@@ -158,7 +154,6 @@ def get_surge_list(threshold_pct: float = 10.0, max_pages: int = 25):
             })
         if threshold_reached:
             break
-        time.sleep(0.3)
     return results
 
 
