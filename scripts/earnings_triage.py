@@ -48,8 +48,8 @@ def parse(page, date):
     q = (m.group(1) or "").translate(str.maketrans("１２３", "123"))
     kind = {"第1": 1, "第2": 2, "第3": 3, "中間": 2}.get(q[:2], 4)
     op = _rate(body, OP)
-    if op is None and "営業損失" in body and not re.search(OP + r"(?!率)", body):
-        op = -100.0  # 営業赤字
+    if op is None and re.search(r"営業損失[^。]{0,60}拡大", body):
+        op = -100.0  # 赤字の拡大。赤字の縮小や黒字転換は増益にあたるのでNone(要確認)のまま
     return kind, _rate(body, SALES), op
 
 
@@ -64,5 +64,5 @@ def score(info):
                       or (op is not None and op < 70)):
         return None
     s = 20 if sales is None else max(-40, min(sales, 60))
-    o = 60 if op is None else max(-60, min(op, 200))  # 黒字転換などは率が出ない
+    o = 120 if op is None else max(-60, min(op, 200))  # 黒字転換などは率が出ないが、該当することが多い
     return s + o / 4 + 20

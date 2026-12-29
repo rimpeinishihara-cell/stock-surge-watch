@@ -5,6 +5,7 @@
   - 四半期(3か月)売上高   前年同期比 +20%以上
   - 四半期(3か月)営業利益 前年同期比 +100%以上
   - 通期営業利益(直近の実績) 前期比 +30%以上
+  - 時価総額 400億円以下
 「新しく入った」= 今回の決算で条件を満たし、1つ前の四半期決算の時点では満たしていなかった銘柄。
 
 データ: EDINET DB (https://edinetdb.jp) の公式API。無料枠は1日100回なので、
@@ -12,7 +13,9 @@
   1. Yahoo!ファイナンスの決算ページの前年比と、空いている日に取っておいた過去の決算の控えで概算する
   2. 条件を満たしうる会社だけを、有望な順にEDINET DBの数値で確定させる
 控えは再配布にならないようリポジトリには入れず、GitHub Actionsのキャッシュに置く。
-比較元の利益が0以下(黒字転換など)は増益率を計算できないため対象外。
+計算はマネックス銘柄スカウターに合わせる(2026-12-29に一覧と照合):
+  - 比較元が赤字のときは (今回 - 前回) / 前回の絶対値。黒字転換や赤字縮小も増益に数える
+  - 連結と単体が入れ替わった会社も、そのまま比べる
 """
 import json
 import os
@@ -33,6 +36,7 @@ CACHE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".ca
 MIN_Q_SALES = 20.0
 MIN_Q_OP = 100.0
 MIN_FY_OP = 30.0
+MAX_CAP = 400  # 億円
 
 MAX_REQUESTS = int(os.environ.get("EDINETDB_MAX_REQUESTS") or "95")
 PREFETCH_UNTIL = 80  # 控えに使うのはここまで(残りは手動の利用や再実行のために空けておく)
@@ -102,25 +106,23 @@ def index_rows(rows):
 
 
 def single_quarter(idx, key):
-    """累計から3か月分の (売上高, 営業利益, 連結か) を出す。材料が足りなければNone。"""
+    """累計から3か月分の (売上高, 営業利益) を出す。材料が足りなければNone。"""
     y, m, q = key
     cur = idx.get(key)
     if cur is None or cur.get("operating_income") is None:
         return None
     if q == 1:
-        return cur["revenue"], cur["operating_income"], bool(cur.get("is_consolidated"))
+        return cur["revenue"], cur["operating_income"]
     prev = idx.get((y, m, q - 1))
-    if (prev is None or prev.get("operating_income") is None
-            or bool(prev.get("is_consolidated")) != bool(cur.get("is_consolidated"))):
+    if prev is None or prev.get("operating_income") is None:
         return None
-    return (cur["revenue"] - prev["revenue"], cur["operating_income"] - prev["operating_income"],
-            bool(cur.get("is_consolidated")))
+    return cur["revenue"] - prev["revenue"], cur["operating_income"] - prev["operating_income"]
 
 
 def growth(now, before):
-    if now is None or before is None or before <= 0:
+    if now is None or not before:
         return None
-    return (now / before - 1) * 100
+    return (now - before) / abs(before) * 100
 
 
 def judge(idx, key):
@@ -130,8 +132,6 @@ def judge(idx, key):
     fy = y if q == 4 else y - 1  # その時点で発表済みの直近の通期
     a, b = idx.get((fy, m, 4)), idx.get((fy - 1, m, 4))
     if now is None or before is None or a is None:
-        return None, {}
-    if now[2] != before[2]:
         return None, {}
     if b is not None and a.get("operating_income") is not None and b.get("operating_income") is not None:
         fy_op = growth(a["operating_income"], b["operating_income"])
@@ -170,16 +170,41 @@ def check_company(rows, since):
 
 # ---------- 実行 ----------
 
-def fetch_annual_growers(api):
-    """通期営業利益が+30%以上の会社。四半期決算はこの会社だけ調べればよく、APIの回数を減らせる。"""
+def screen(api, *conditions):
     codes, offset = set(), 0
-    conditions = json.dumps([{"metric": "oi-growth", "operator": "gte", "value": MIN_FY_OP - 1}])
     while True:
-        rows = api.get("/screener", conditions=conditions, limit=500, offset=offset)
+        rows = api.get("/screener", conditions=json.dumps(list(conditions)), limit=500, offset=offset)
         codes |= {r["edinet_code"] for r in rows}
         if len(rows) < 500:
             return codes
         offset += 500
+
+
+def fetch_non_growers(api, cache, today):
+    """
+    直近の通期営業利益が+30%に届いていない会社。四半期決算では調べなくてよい。
+    前期が赤字の会社は増益率の扱いがデータ元で違うため、ここには入れず必ず調べる。1週間使い回す。
+    """
+    saved = cache.get("non_growers")
+    if saved and saved["date"] > (today - timedelta(days=7)).isoformat():
+        return set(saved["codes"])
+    codes = screen(api, {"metric": "oi-growth", "operator": "gte", "value": -100},
+                   {"metric": "oi-growth", "operator": "lt", "value": MIN_FY_OP - 1})
+    if not codes:
+        raise RuntimeError("通期の増益率の一覧が空でした(データ元の異常の可能性)")
+    try:
+        codes -= screen(api, {"metric": "operating-income", "operator": "lt", "value": 0, "years_ago": 1})
+    except RuntimeError as e:
+        print(f"[newcomers] WARN 前期赤字の会社を絞り込めません: {e}")
+    cache["non_growers"] = {"date": today.isoformat(), "codes": sorted(codes)}
+    return codes
+
+
+def market_cap(code, get_page):
+    """時価総額(億円)。読めなければNone。"""
+    page = get_page(f"https://finance.yahoo.co.jp/quote/{code}")
+    m = page and re.search(r"時価総額\s*(?:用語)?\s*([\d,]+)\s*百万円", earnings_triage.to_text(page))
+    return int(m.group(1).replace(",", "")) / 100 if m else None
 
 
 def fetch_disclosures(api, since, until):
@@ -237,7 +262,7 @@ def triage(queue, cache, done, today, get_page):
     for ec, item in list(queue.items()):
         if item.get("score") is not None:
             continue
-        page = get_page(f"https://finance.yahoo.co.jp/quote/{item['code']}.T/financials", "決算")
+        page = get_page(f"https://finance.yahoo.co.jp/quote/{item['code']}/financials", "決算")
         info = earnings_triage.parse(page, item["date"]) if page else None
         guess = estimate(cache, ec, info)
         estimated += guess is not None
@@ -251,12 +276,12 @@ def triage(queue, cache, done, today, get_page):
     print(f"[newcomers] 下見: 対象外 {dropped}社 / 控えで概算 {estimated}社 / 確認へ {len(queue)}社")
 
 
-def prefetch(api, cache, growers, today, skip):
-    """余った回数で過去の決算を控えておく。四半期決算で対象になる増益企業を先に、次の発表が近い順。"""
+def prefetch(api, cache, non_growers, today, skip):
+    """余った回数で過去の決算を控えておく。四半期決算で対象になる会社を先に、次の発表が近い順。"""
     saved, count = cache.setdefault("rows", {}), 0
     fresh = (today - timedelta(days=2)).isoformat()  # 発表直後は数値がまだ載っていない
     retry = (today - timedelta(days=7)).isoformat()
-    todo = [(ec not in growers, date, ec) for ec, (date, code) in cache.get("last", {}).items()
+    todo = [(ec in non_growers, date, ec) for ec, (date, code) in cache.get("last", {}).items()
             if code not in skip and date < fresh
             and (ec not in saved or (saved[ec]["at"] < date and saved[ec]["tried"] < retry))]
     for _, _, ec in sorted(todo):
@@ -273,9 +298,7 @@ def run(api, state, today, skip=(), cache=None, get_page=None):
     done = state.setdefault("done", {})
     queue = state.setdefault("queue", {})
     stats = {"checked": 0, "unknown": [], "left": 0, "gave_up": []}
-    growers = fetch_annual_growers(api)
-    if not growers:
-        raise RuntimeError("通期増益の会社一覧が空でした(データ元の異常の可能性)")
+    non_growers = fetch_non_growers(api, cache, today)
     recent = (today - timedelta(days=LOOKBACK_DAYS)).isoformat()
     back = LOOKBACK_DAYS if cache.get("last") else SEED_DAYS  # 初回だけ前の四半期まで見る
     last = cache.setdefault("last", {})
@@ -289,7 +312,7 @@ def run(api, state, today, skip=(), cache=None, get_page=None):
             continue
         if f"{ec}:{date}" in done or ec in queue:
             continue
-        if "通期" not in (e.get("title") or "") and ec not in growers:
+        if "通期" not in (e.get("title") or "") and ec in non_growers:
             done[f"{ec}:{date}"] = today.isoformat()
             continue
         queue[ec] = {"date": date, "code": code, "name": e.get("filer_name") or ec}
@@ -313,7 +336,7 @@ def run(api, state, today, skip=(), cache=None, get_page=None):
             print(f"[newcomers] {item['code']} {status} {values}")
             done[f"{ec}:{item['date']}"] = today.isoformat()
             del queue[ec]
-        prefetch(api, cache, growers, today, skip)
+        prefetch(api, cache, non_growers, today, skip)
     except LimitReached:
         print("[newcomers] 1日の上限に到達。残りは次回")
     except RuntimeError as e:  # 途中で通信が切れても、見つけた分は通知する
@@ -334,8 +357,9 @@ def build_report(found, muted, stats):
         y, m, q = f["key"]
         blocks.append(
             f"**{f['code']} {f['name']}**（{y}年{m}月期 {'通期' if q == 4 else f'{q}Q'}・{f['date']}発表）\n"
-            f"四半期売上 +{f['q_sales']:.0f}% / 四半期営利 +{f['q_op']:.0f}% / 通期営利 +{f['fy_op']:.0f}%\n"
-            f"https://finance.yahoo.co.jp/quote/{f['code']}.T"
+            f"四半期売上 +{f['q_sales']:.0f}% / 四半期営利 +{f['q_op']:.0f}% / 通期営利 +{f['fy_op']:.0f}%"
+            + (f" / 時価総額 {f['cap']:,.0f}億円" if f.get("cap") else "") + "\n"
+            f"https://finance.yahoo.co.jp/quote/{f['code']}"
         )
     header = f"**🆕 oni-ru条件の新規 {len(found)}件**" + (f"（ほかにミュート中 {muted}件）" if muted else "")
     footer = "データ出典: EDINET DB (<https://edinetdb.jp>)、元データ: 金融庁EDINET・各社決算短信"
@@ -366,6 +390,11 @@ def main():
     os.makedirs(os.path.dirname(CACHE_FILE), exist_ok=True)
     with open(CACHE_FILE, "w", encoding="utf-8") as f:
         json.dump(cache, f, ensure_ascii=False, separators=(",", ":"))
+    for f in found:
+        f["cap"] = market_cap(f["code"], yahoo_stocks.get_quote_page)
+        if f["cap"] and f["cap"] > MAX_CAP:
+            print(f"[newcomers] {f['code']} 時価総額 {f['cap']:,.0f}億円のため対象外")
+    found = [f for f in found if not f["cap"] or f["cap"] <= MAX_CAP]  # 時価総額が読めない日は通知を優先
     shown = [f for f in found if f["code"] not in mutes]
     print(f"[newcomers] API {api.used}回 / 確認 {stats['checked']}社 / 新規 {len(found)}件 / "
           f"データ不足 {stats['unknown']} / 数値が載らず断念 {stats['gave_up']} / 残り {stats['left']}社(うち有望 {stats['left_hot']}社)")
