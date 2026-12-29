@@ -1,0 +1,55 @@
+name: Oni-ru Newcomers
+
+# 平日の朝、oni-ru条件に新しく入った銘柄を通知する。時刻はUTC。GitHubの都合で遅れることがある。
+on:
+  schedule:
+    - cron: "37 23 * * 0-4"  # 日本時間 月〜金 8:37
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Discordに送らずログのみ出力する"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-surge-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check newcomers
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          NEWCOMER_CHANNEL_ID: ${{ vars.NEWCOMER_CHANNEL_ID }}
+          EDINETDB_API_KEY: ${{ secrets.EDINETDB_API_KEY }}
+        run: python scripts/newcomers.py
+
+      - name: Commit updated state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update state [skip ci]"
+            git push
+          else
+            echo "No state change"
+          fi

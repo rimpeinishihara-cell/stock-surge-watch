@@ -1,0 +1,62 @@
+name: PTS Night Watch
+
+# 平日の夜、決算を出した銘柄の夜間PTSを見る。時刻はUTC。同じ銘柄は1晩に1回だけ通知する。
+on:
+  schedule:
+    - cron: "37 9 * * 1-5"  # 日本時間 18:37
+    - cron: "7 11 * * 1-5"  # 日本時間 20:07
+    - cron: "7 13 * * 1-5"  # 日本時間 22:07
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Discordに送らずログのみ出力する"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-surge-watch
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check PTS
+        env:
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          DRY_RUN: ${{ github.event.inputs.dry_run }}
+          PTS_CHANNEL_ID: ${{ vars.PTS_CHANNEL_ID }}
+          PTS_THRESHOLD_PCT: ${{ vars.PTS_THRESHOLD_PCT }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
+          MAX_CLAUDE_COST_JPY: "5"
+        run: python scripts/pts_night.py
+
+      - name: Commit updated state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update state [skip ci]"
+            git push
+          else
+            echo "No state change"
+          fi
