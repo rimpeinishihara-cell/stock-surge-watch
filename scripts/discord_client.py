@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 
 import requests
 
@@ -23,18 +24,40 @@ class DiscordClient:
         })
 
     def _request(self, method: str, path: str, **kwargs):
+        """
+        返事が来ない・Discord側の一時的なエラーのときは、少し待って送り直す。
+        最後まで駄目なら例外にせず、status_codeが400以上の応答を返す。
+        """
         url = f"{API_BASE}{path}"
-        for attempt in range(3):
-            resp = self.session.request(method, url, timeout=20, **kwargs)
+        resp = None
+        for wait in (*RETRY_WAITS, None):
+            try:
+                resp = self.session.request(method, url, timeout=20, **kwargs)
+            except (requests.ConnectionError, requests.Timeout) as e:
+                resp = requests.Response()
+                resp.status_code = 599
+                resp._content = type(e).__name__.encode()
             if resp.status_code == 429:
-                retry_after = resp.json().get("retry_after", 1)
-                print(f"[discord] rate limited, waiting {retry_after}s")
-                time.sleep(float(retry_after) + 0.5)
-                continue
-            if resp.status_code >= 400:
-                print(f"[discord] ERROR {method} {path} -> {resp.status_code} {resp.text[:300]}")
-            return resp
+                wait = None if wait is None else float(resp.json().get("retry_after", 1)) + 0.5
+            elif resp.status_code < 500:
+                break
+            if wait is not None:
+                print(f"[discord] {method} {resp.status_code} のため{wait}秒後に送り直し")
+                time.sleep(wait)
+        if resp.status_code >= 400:
+            print(f"[discord] ERROR {method} {path} -> {resp.status_code} {resp.text[:300]}")
         return resp
+
+    def _post(self, path: str, payload: dict, files: dict | None = None):
+        """
+        新しい投稿を送る。投稿ごとに固有の番号(nonce)を付けるので、実は届いていた投稿を
+        送り直しても、Discord側が同じものと見分けて2つ目を作らない。
+        """
+        payload = {**payload, "nonce": uuid.uuid4().hex[:24], "enforce_nonce": True}
+        if files:
+            return self._request("POST", path, headers={"Content-Type": None}, files=files,
+                                 data={"payload_json": json.dumps(payload, ensure_ascii=False)})
+        return self._request("POST", path, json=payload)
 
     def get_messages_after(self, channel_id: str, after_id: str | None, limit: int = 50):
         """
@@ -61,7 +84,7 @@ class DiscordClient:
             payload = {"content": chunk}
             if components and i == len(chunks) - 1:
                 payload["components"] = components
-            self._request("POST", f"/channels/{channel_id}/messages", json=payload)
+            self._post(f"/channels/{channel_id}/messages", payload)
 
 
     def send_report(self, channel_id: str, header: str, blocks: list, footer: str = "",
@@ -80,13 +103,9 @@ class DiscordClient:
         resp = None
         if shortened:
             full = "\n\n".join([header, *blocks, footer]).replace("**", "")
-            resp = self._request(
-                "POST", path, headers={"Content-Type": None},
-                data={"payload_json": json.dumps(payload, ensure_ascii=False)},
-                files={"files[0]": ("zenbun.txt", ("\ufeff" + full).encode("utf-8"), "text/plain")},
-            )
+            resp = self._post(path, payload, {"files[0]": ("zenbun.txt", ("\ufeff" + full).encode("utf-8"), "text/plain")})
         if resp is None or resp.status_code == 403:  # 添付の権限が無ければ本文だけ送る
-            resp = self._request("POST", path, json=payload)
+            resp = self._post(path, payload)
         if resp.status_code >= 400:
             return False
         sent = resp.json()
@@ -119,7 +138,7 @@ class DiscordClient:
                 resp = self._request("PATCH", f"{path}/{edit_id}",
                                      json={**payload, "content": None, "embeds": []})
             else:
-                resp = self._request("POST", path, json=payload)
+                resp = self._post(path, payload)
             if resp.status_code >= 400:
                 if n == 0:
                     return False
@@ -131,6 +150,7 @@ class DiscordClient:
         self._request("DELETE", f"/channels/{channel_id}/messages/{message_id}")
 
 
+RETRY_WAITS = (3, 8, 15)  # 番号の照合は「数分間」だけなので、全体で2分以内に収める
 STOCKS_PER_POST = 8
 V2_TEXT = 3900  # 部品を並べる形式の文字数の上限は1投稿4000文字
 V2 = 1 << 15    # 文章とボタンを自由に並べる形式(Components V2)の印
