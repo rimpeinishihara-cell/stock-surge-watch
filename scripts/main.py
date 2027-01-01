@@ -23,6 +23,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 import commands
+import market_calendar
 import research
 import storage
 import yahoo_stocks
@@ -237,6 +238,9 @@ def main():
     client = DiscordClient(token)
     if os.environ.get("ADD_BUTTONS", "").lower() == "true":
         add_buttons_to_last_report(client, channel_id)
+        return
+    if not dry_run and not market_calendar.is_open(now.date()):
+        print("[main] 東証の休場日のため、何もしません")
         return
 
     # 1. コマンド処理を先に行う(ミュート設定を直後の判定に反映させるため)

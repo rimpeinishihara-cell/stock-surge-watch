@@ -394,6 +394,7 @@ def build_report(found, muted, stats):
 
 def main():
     import commands
+    import market_calendar
     import storage
     import yahoo_stocks
     from discord_client import DiscordClient
@@ -434,6 +435,12 @@ def main():
         if f["cap"] and f["cap"] > MAX_CAP:
             print(f"[newcomers] {f['code']} 時価総額 {f['cap']:,.0f}億円のため対象外")
     found = [f for f in found if not f["cap"] or f["cap"] <= MAX_CAP]  # 時価総額が読めない日は通知を優先
+    found = state.pop("held", []) + found  # 休場日に見つけて、まだ知らせていない分
+    if not dry_run and not market_calendar.is_open(now.date()):
+        print(f"[newcomers] 東証の休場日のため投稿しません。次の営業日にまとめて知らせる分 {len(found)}件")
+        state["held"] = found
+        storage.save(STATE_FILE, state)
+        return
     shown = [f for f in found if f["code"] not in mutes]
     print(f"[newcomers] API {api.used}回 / 確認 {stats['checked']}社 / 新規 {len(found)}件 / "
           f"データ不足 {stats['unknown']} / 数値が載らず断念 {stats['gave_up']} / 残り {stats['left']}社(うち有望 {stats['left_hot']}社)")

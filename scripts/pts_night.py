@@ -116,6 +116,7 @@ def format_stock(s):
 def main():
     import commands
     import main as surge
+    import market_calendar
     import research
     import storage
     from discord_client import DiscordClient
@@ -136,6 +137,9 @@ def main():
         print(f"[pts] 起動OK。{now:%H:%M}は夜間PTSの時間外のため、何もしません")
         return
     today = now.date()
+    if not dry_run and not market_calendar.is_open(today):
+        print("[pts] 東証の休場日のため、何もしません")
+        return
     state = storage.load(STATE_FILE, {})
     notified = state.get("codes", []) if state.get("date") == today.isoformat() else []
 

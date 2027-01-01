@@ -32,6 +32,7 @@ from zoneinfo import ZoneInfo
 import requests
 from bs4 import BeautifulSoup
 
+import market_calendar
 import yahoo_stocks
 
 DEFAULT_MODEL = "claude-haiku-4-5-20251001"
@@ -41,12 +42,11 @@ JST = ZoneInfo("Asia/Tokyo")
 
 def previous_business_day_1530(now: datetime | None = None) -> datetime:
     """
-    「前営業日15:30」を返す(土日はスキップする簡易実装。日本の祝日は
-    考慮していないため、祝日明けは実際より1営業日浅くなる場合がある)。
+    「前営業日15:30」を返す(土日・祝日・年末年始はさかのぼる)。
     """
     now = now or datetime.now(JST)
     d = now.date() - timedelta(days=1)
-    while d.weekday() >= 5:  # 5=土, 6=日
+    while not market_calendar.is_open(d):
         d -= timedelta(days=1)
     return datetime(d.year, d.month, d.day, 15, 30, tzinfo=JST)
 
